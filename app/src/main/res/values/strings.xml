@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_brutal">ВАСИЛИС GYM</string>
+    <string name="app_name_anime">ЮКИ-ФИТ</string>
+    <string name="coach_name_brutal">Василис</string>
+    <string name="coach_name_anime">Юки</string>
+</resources>

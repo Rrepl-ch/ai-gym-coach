@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cute white horns -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#D81B60"
+        android:strokeWidth="2"
+        android:pathData="M34,42C30,30 33,22 40,26C38,31 39,37 42,41Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#D81B60"
+        android:strokeWidth="2"
+        android:pathData="M74,42C78,30 75,22 68,26C70,31 69,37 66,41Z" />
+    <!-- Cute pink heart dumbbell -->
+    <path
+        android:fillColor="#FF7EB3"
+        android:strokeColor="#D81B60"
+        android:strokeWidth="2"
+        android:pathData="M28,44h10v28h-10a5,5 0 0,1 -5,-5v-18a5,5 0 0,1 5,-5z" />
+    <path
+        android:fillColor="#FF7EB3"
+        android:strokeColor="#D81B60"
+        android:strokeWidth="2"
+        android:pathData="M70,44h10a5,5 0 0,1 5,5v18a5,5 0 0,1 -5,5h-10z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#D81B60"
+        android:strokeWidth="2"
+        android:pathData="M38,54h32v8h-32z" />
+    <!-- Center ruby heart -->
+    <path
+        android:fillColor="#D81B60"
+        android:pathData="M54,68C54,68 42,60 42,52C42,47 46,44 50,44C52.5,44 54,46 54,46C54,46 55.5,44 58,44C62,44 66,47 66,52C66,60 54,68 54,68Z" />
+    <!-- Tiny sparkle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50,49a2.5,2.5 0 1,0 0.01,0z" />
+</vector>

@@ -28,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,9 +89,9 @@ private fun AiGymCoachRoot(viewModel: MainViewModel) {
 
     val c = CoachTheme.colors
     val snackbarHostState = remember { SnackbarHostState() }
-    var currentTab by remember { mutableStateOf(MainTab.TODAY) }
-    var forceOnboarding by remember { mutableStateOf(false) }
-    var onboardingInitialStep by remember { mutableStateOf(0) }
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.TODAY) }
+    var forceOnboarding by rememberSaveable { mutableStateOf(false) }
+    var onboardingInitialStep by rememberSaveable { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { msg ->
@@ -171,6 +172,7 @@ private fun AiGymCoachRoot(viewModel: MainViewModel) {
                     MainTab.TODAY -> TodayScreen(
                         state = state,
                         activeWorkout = activeWorkout,
+                        isBusy = isBusy,
                         onStartWorkout = viewModel::startWorkout,
                         onCancelWorkout = viewModel::cancelWorkout,
                         onToggleSet = viewModel::toggleSetComplete,
@@ -201,6 +203,7 @@ private fun AiGymCoachRoot(viewModel: MainViewModel) {
                         state = state,
                         isBusy = isBusy,
                         onGenerateNextMesocycle = viewModel::generateNextMesocycle,
+                        onStartWorkout = { plan -> viewModel.startWorkout(plan) },
                         onOpenExerciseMedia = { ex ->
                             viewModel.openExerciseMedia(
                                 ex.exerciseId,
@@ -214,6 +217,7 @@ private fun AiGymCoachRoot(viewModel: MainViewModel) {
                     MainTab.PROGRESS -> ProgressScreen(
                         state = state,
                         onOpenPhotoSheet = viewModel::openPhotoSheet,
+                        onDeletePhotoCheckIn = { viewModel.deletePhotoCheckIn(it) },
                     )
 
                     MainTab.PROFILE -> ProfileScreen(
@@ -269,6 +273,7 @@ private fun AiGymCoachRoot(viewModel: MainViewModel) {
         PhotoCheckInSheet(
             themeMode = state.themeMode,
             currentWeightKg = state.profile.weightKg,
+            isBusy = isBusy,
             onDismiss = viewModel::closePhotoSheet,
             onSubmit = viewModel::submitPhotoCheckIn,
         )

@@ -1,9 +1,25 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+val androidKeystoreBase64 = System.getenv("ANDROID_KEYSTORE_BASE64")
+val androidKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val androidKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+val androidKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+
+val releaseSigningVariables = mapOf(
+    "ANDROID_KEYSTORE_BASE64" to androidKeystoreBase64,
+    "ANDROID_KEYSTORE_PASSWORD" to androidKeystorePassword,
+    "ANDROID_KEY_ALIAS" to androidKeyAlias,
+    "ANDROID_KEY_PASSWORD" to androidKeyPassword
+)
+val hasReleaseSigningConfig = releaseSigningVariables.values.all { !it.isNullOrBlank() }
+val releaseKeystoreFile = layout.buildDirectory.file("release-keystore/release.keystore")
 
 android {
     namespace = "com.aigymcoach.app"
@@ -23,6 +39,17 @@ android {
         }
     }
 
+    if (hasReleaseSigningConfig) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseKeystoreFile.get().asFile
+                storePassword = androidKeystorePassword.orEmpty()
+                keyAlias = androidKeyAlias.orEmpty()
+                keyPassword = androidKeyPassword.orEmpty()
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -30,6 +57,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigningConfig) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -50,8 +80,44 @@ android {
     }
 }
 
+val decodeReleaseKeystore = tasks.register("decodeReleaseKeystore") {
+    doFirst {
+        val missingVariables = releaseSigningVariables
+            .filter { (_, value) -> value.isNullOrBlank() }
+            .keys
+        if (missingVariables.isNotEmpty()) {
+            throw GradleException(
+                "Release build requires the following environment variables: " +
+                    missingVariables.joinToString(", ") +
+                    ". Set them in your environment or GitHub Actions secrets. " +
+                    "Debug builds do not require signing keys."
+            )
+        }
+
+        val decodedKeystore = try {
+            Base64.getMimeDecoder().decode(androidKeystoreBase64.orEmpty())
+        } catch (e: IllegalArgumentException) {
+            throw GradleException(
+                "ANDROID_KEYSTORE_BASE64 is not valid Base64: ${e.message}",
+                e
+            )
+        }
+
+        val outputFile = releaseKeystoreFile.get().asFile
+        outputFile.parentFile.mkdirs()
+        outputFile.writeBytes(decodedKeystore)
+    }
+}
+
+tasks.configureEach {
+    if (name == "assembleRelease" || name == "packageRelease" || name == "packageReleaseBundle" || name == "signReleaseBundle" || name == "bundleRelease") {
+        dependsOn(decodeReleaseKeystore)
+    }
+}
+
 ksp {
     arg("room.generateKotlin", "true")
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -95,4 +161,6 @@ dependencies {
 
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
+
+    testImplementation(libs.junit)
 }

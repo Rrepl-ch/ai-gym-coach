@@ -14,7 +14,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 interface ExerciseMediaProvider {
     fun observeCatalog(): Flow<List<ExerciseInfo>>
@@ -33,12 +32,8 @@ class DefaultExerciseMediaProvider(
     private val dao: ExerciseCacheDao,
     private val mappers: EntityMappers,
     private val json: Json,
+    private val httpClient: OkHttpClient,
 ) : ExerciseMediaProvider {
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
 
     override fun observeCatalog(): Flow<List<ExerciseInfo>> =
         dao.observeAll().map { list -> list.map(mappers::toDomain) }
@@ -95,6 +90,9 @@ class DefaultExerciseMediaProvider(
             }
         }
 
+    private fun kotlinx.serialization.json.JsonElement?.contentOrNull(): String? =
+        runCatching { this?.jsonPrimitive?.content?.trim() }.getOrNull()
+
     private fun parseFlexibleExerciseArray(raw: String, source: String): List<ExerciseInfo> {
         val root = json.parseToJsonElement(raw)
         val array = when {
@@ -107,15 +105,15 @@ class DefaultExerciseMediaProvider(
         }
         return array.mapNotNull { elem ->
             val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
-            val id = obj["slug"]?.jsonPrimitive?.content?.trim()
-                ?: obj["id"]?.jsonPrimitive?.content?.trim()
+            val id = obj["slug"].contentOrNull()
+                ?: obj["id"].contentOrNull()
                 ?: ""
-            val name = obj["name"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val name = obj["name"].contentOrNull().orEmpty()
             if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
 
-            val primary = obj["primaryMuscle"]?.jsonPrimitive?.content
-                ?: obj["target"]?.jsonPrimitive?.content
-                ?: obj["bodyPart"]?.jsonPrimitive?.content
+            val primary = obj["primaryMuscle"].contentOrNull()
+                ?: obj["target"].contentOrNull()
+                ?: obj["bodyPart"].contentOrNull()
                 ?: obj["primaryMuscles"]?.let {
                     runCatching { it.jsonArray.firstOrNull()?.jsonPrimitive?.content }.getOrNull()
                 }
@@ -126,11 +124,11 @@ class DefaultExerciseMediaProvider(
                     .getOrDefault(emptyList())
             }.orEmpty()
 
-            val mediaUrl = obj["preview"]?.jsonPrimitive?.content
-                ?: obj["videoUrl"]?.jsonPrimitive?.content
-                ?: obj["gifUrl"]?.jsonPrimitive?.content
-                ?: obj["mediaUrl"]?.jsonPrimitive?.content
-                ?: obj["previewUrl"]?.jsonPrimitive?.content
+            val mediaUrl = obj["preview"].contentOrNull()
+                ?: obj["videoUrl"].contentOrNull()
+                ?: obj["gifUrl"].contentOrNull()
+                ?: obj["mediaUrl"].contentOrNull()
+                ?: obj["previewUrl"].contentOrNull()
                 ?: ""
 
             val equipment = obj["equipment"]?.let { el ->

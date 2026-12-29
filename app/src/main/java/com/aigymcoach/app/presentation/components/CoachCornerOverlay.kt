@@ -113,7 +113,7 @@ fun CoachCornerOverlay(
                         }
                         IconButton(
                             onClick = onToggleExpand,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -152,18 +152,24 @@ fun CoachCornerOverlay(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(c.accent)
+                    .size(48.dp)
                     .clickable(onClick = onOpenPhotoCheckIn),
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.BottomEnd,
             ) {
-                Icon(
-                    imageVector = Icons.Default.CameraAlt,
-                    contentDescription = "Фотоотчёт",
-                    tint = if (c.isDark) c.background else androidx.compose.ui.graphics.Color.White,
-                    modifier = Modifier.size(12.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(c.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "Фотоотчёт",
+                        tint = if (c.isDark) c.background else androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
             }
         }
     }

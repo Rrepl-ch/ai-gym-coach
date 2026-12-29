@@ -54,6 +54,7 @@ import com.aigymcoach.app.presentation.theme.CoachTheme
 fun PhotoCheckInSheet(
     themeMode: AppThemeMode,
     currentWeightKg: Float,
+    isBusy: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (Uri, Float?, String) -> Unit,
 ) {
@@ -210,7 +211,7 @@ fun PhotoCheckInSheet(
 
             CoachPrimaryButton(
                 text = "Отправить тренеру",
-                enabled = selectedUri != null,
+                enabled = !isBusy && selectedUri != null,
                 onClick = {
                     val uri = selectedUri ?: return@CoachPrimaryButton
                     val weight = weightText.toFloatOrNull()

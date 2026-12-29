@@ -20,9 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.aigymcoach.app.domain.model.PlannedExercise
+import com.aigymcoach.app.domain.model.WorkoutPlan
 import com.aigymcoach.app.presentation.components.CoachBadge
 import com.aigymcoach.app.presentation.components.CoachCard
 import com.aigymcoach.app.presentation.components.CoachPrimaryButton
+import com.aigymcoach.app.presentation.components.ScreenBottomPadding
 import com.aigymcoach.app.presentation.theme.CoachTheme
 import com.aigymcoach.app.presentation.viewmodel.MainUiState
 
@@ -31,10 +33,11 @@ fun PlanScreen(
     state: MainUiState,
     isBusy: Boolean,
     onGenerateNextMesocycle: () -> Unit,
+    onStartWorkout: (WorkoutPlan) -> Unit,
     onOpenExerciseMedia: (PlannedExercise) -> Unit,
 ) {
     val c = CoachTheme.colors
-    val grouped = state.workoutPlans.groupBy { it.mesocycleNumber to it.weekNumber }
+    val grouped = state.workoutPlans.groupBy { it.mesocycleNumber }
 
     LazyColumn(
         modifier = Modifier
@@ -44,7 +47,7 @@ fun PlanScreen(
             start = 16.dp,
             end = 16.dp,
             top = 14.dp,
-            bottom = 110.dp,
+            bottom = ScreenBottomPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -99,69 +102,89 @@ fun PlanScreen(
                 }
             }
         } else {
-            grouped.forEach { (key, plans) ->
-                val (meso, week) = key
-                val isDeloadWeek = plans.any { it.isDeload }
+            grouped.forEach { (meso, mesocyclePlans) ->
                 item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Неделя $week",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = c.textPrimary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CoachBadge(text = "Цикл $meso")
-                            if (isDeloadWeek) {
-                                CoachBadge(text = "Deload", colorOverride = c.warning)
-                            }
-                        }
-                    }
+                    Text(
+                        text = "Мезоцикл $meso",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = c.textPrimary,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
                 }
 
-                items(plans) { plan ->
-                    CoachCard(contentPadding = PaddingValues(14.dp)) {
+                mesocyclePlans.groupBy { it.weekNumber }.forEach { (week, plans) ->
+                    val isDeloadWeek = plans.any { it.isDeload }
+                    item {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column {
-                                Text(plan.dayTitle, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                                Text(plan.dateIso, style = MaterialTheme.typography.labelSmall, color = c.textMuted)
-                            }
+                            Text(
+                                text = "Неделя $week",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = c.textPrimary,
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                CoachBadge(text = plan.format.label, highlighted = true)
-                                if (plan.isCompleted) {
-                                    CoachBadge(text = "Готово", colorOverride = c.success)
+                                CoachBadge(text = "Цикл $meso")
+                                if (isDeloadWeek) {
+                                    CoachBadge(text = "Deload", colorOverride = c.warning)
                                 }
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        plan.exercises.forEach { ex ->
+                    }
+
+                    items(plans) { plan ->
+                        val isTodayOrNextPlan = !plan.isCompleted &&
+                            (plan.id == state.todayPlan?.id || plan.id == state.nextUpcomingPlan?.id)
+                        CoachCard(contentPadding = PaddingValues(14.dp)) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenExerciseMedia(ex) }
-                                    .padding(vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = ex.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.textSecondary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "${ex.sets} × ${ex.targetReps}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.textPrimary,
+                                Column {
+                                    Text(plan.dayTitle, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                                    Text(plan.dateIso, style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    CoachBadge(text = plan.format.label, highlighted = true)
+                                    if (plan.isCompleted) {
+                                        CoachBadge(text = "Готово", colorOverride = c.success)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            plan.exercises.forEach { ex ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenExerciseMedia(ex) }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = ex.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = c.textSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${ex.sets} × ${ex.targetReps}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.textPrimary,
+                                    )
+                                }
+                            }
+                            if (isTodayOrNextPlan) {
+                                Spacer(Modifier.height(8.dp))
+                                CoachPrimaryButton(
+                                    text = "Начать тренировку",
+                                    onClick = { onStartWorkout(plan) },
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }

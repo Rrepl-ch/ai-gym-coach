@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         PendingSyncEntity::class,
     ],
     version = 1,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun userProfileDao(): UserProfileDao

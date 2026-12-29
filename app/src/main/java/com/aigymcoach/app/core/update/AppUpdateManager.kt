@@ -7,7 +7,9 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.aigymcoach.app.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,7 +21,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
     val version: String,
@@ -43,10 +44,10 @@ sealed interface UpdateState {
 @Serializable
 private data class GitHubReleaseDto(
     @SerialName("tag_name") val tagName: String = "",
-    val body: String = "",
-    val draft: Boolean = false,
-    val prerelease: Boolean = false,
-    val assets: List<GitHubAssetDto> = emptyList(),
+    val body: String? = null,
+    val draft: Boolean? = null,
+    val prerelease: Boolean? = null,
+    val assets: List<GitHubAssetDto>? = null,
 )
 
 @Serializable
@@ -63,13 +64,8 @@ private data class GitHubAssetDto(
 class AppUpdateManager(
     private val context: Context,
     private val json: Json,
+    private val httpClient: OkHttpClient,
 ) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
-
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
@@ -85,8 +81,13 @@ class AppUpdateManager(
         }
     }
 
+    private fun isInstallInProgress(state: UpdateState): Boolean =
+        state is UpdateState.Downloading ||
+            state is UpdateState.ReadyToInstall ||
+            state is UpdateState.NeedsInstallPermission
+
     suspend fun checkForUpdates(silent: Boolean = false): UpdateState = withContext(Dispatchers.IO) {
-        if (!silent) {
+        if (!silent && !isInstallInProgress(_state.value)) {
             _state.value = UpdateState.Checking
         }
         val result = runCatching {
@@ -111,11 +112,11 @@ class AppUpdateManager(
 
         val newState = result.fold(
             onSuccess = { release ->
-                if (release == null || release.draft) {
+                if (release == null || release.draft == true) {
                     if (silent) UpdateState.Idle else UpdateState.UpToDate
                 } else {
                     val remoteVersion = release.tagName.trim().removePrefix("v").removePrefix("V")
-                    val apkAsset = release.assets.firstOrNull {
+                    val apkAsset = release.assets.orEmpty().firstOrNull {
                         it.name.endsWith(".apk", ignoreCase = true) && it.downloadUrl.isNotBlank()
                     }
                     val isNewer = isRemoteVersionNewer(remoteVersion, BuildConfig.VERSION_NAME)
@@ -126,7 +127,7 @@ class AppUpdateManager(
                             AppUpdateInfo(
                                 version = remoteVersion,
                                 tagName = release.tagName,
-                                changelog = release.body.trim(),
+                                changelog = release.body.orEmpty().trim(),
                                 downloadUrl = apkAsset.downloadUrl,
                                 sizeBytes = apkAsset.size,
                             ),
@@ -135,10 +136,13 @@ class AppUpdateManager(
                 }
             },
             onFailure = { err ->
+                if (err is CancellationException) throw err
                 if (silent) UpdateState.Idle else UpdateState.Error(err.message ?: "Нет связи с GitHub")
             },
         )
-        _state.value = newState
+        if (!isInstallInProgress(_state.value)) {
+            _state.value = newState
+        }
         newState
     }
 
@@ -167,6 +171,7 @@ class AppUpdateManager(
                         var copied = 0L
                         var lastReportedPercent = -1
                         while (true) {
+                            ensureActive()
                             val read = input.read(buffer)
                             if (read == -1) break
                             output.write(buffer, 0, read)
@@ -192,7 +197,12 @@ class AppUpdateManager(
                 triggerInstall(info, file)
             }
         }.onFailure { err ->
-            _state.value = UpdateState.Error(err.message ?: "Не удалось скачать обновление")
+            if (err is CancellationException) throw err
+            val detail = err.message?.takeIf { it.isNotBlank() }
+            _state.value = UpdateState.Error(
+                detail?.let { "Не удалось скачать обновление: $it" }
+                    ?: "Не удалось скачать обновление. Проверь подключение к интернету и попробуй ещё раз",
+            )
         }
     }
 
@@ -223,7 +233,11 @@ class AppUpdateManager(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }.onFailure { err ->
-            _state.value = UpdateState.Error(err.message ?: "Не удалось открыть установщик")
+            val detail = err.message?.takeIf { it.isNotBlank() }
+            _state.value = UpdateState.Error(
+                detail?.let { "Не удалось открыть установщик: $it" }
+                    ?: "Не удалось открыть установщик. Попробуй ещё раз",
+            )
         }
     }
 

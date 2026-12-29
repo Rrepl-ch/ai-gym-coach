@@ -69,14 +69,4 @@ class AppLauncherIconManager(private val context: Context) {
         )
         return true
     }
-
-    fun detectCurrentMode(): AppThemeMode {
-        val pm = context.packageManager
-        val animeState = pm.getComponentEnabledSetting(animeAlias)
-        return if (animeState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
-            AppThemeMode.ANIME_KAWAII
-        } else {
-            AppThemeMode.BRUTAL_GYM
-        }
-    }
 }

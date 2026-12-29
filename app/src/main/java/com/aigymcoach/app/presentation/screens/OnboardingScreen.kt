@@ -1,5 +1,6 @@
 package com.aigymcoach.app.presentation.screens
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,13 +18,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -88,26 +89,32 @@ fun OnboardingScreen(
     var sex by remember { mutableStateOf(initialProfile.sex) }
     var ageText by remember { mutableStateOf(initialProfile.age.toString()) }
     var heightText by remember { mutableStateOf(initialProfile.heightCm.toString()) }
-    var weightText by remember { mutableStateOf(initialProfile.weightKg.toInt().toString()) }
+    var weightText by remember {
+        mutableStateOf(String.format(java.util.Locale.US, "%s", initialProfile.weightKg.toString()))
+    }
     var goal by remember { mutableStateOf(initialProfile.goal) }
     var experience by remember { mutableStateOf(initialProfile.experience) }
     var injuries by remember { mutableStateOf(initialProfile.injuries) }
     var selectedDays by remember { mutableStateOf(initialProfile.trainingDays.toSet().ifEmpty { setOf(1, 3, 5) }) }
     var durationMin by remember { mutableStateOf(initialProfile.sessionDurationMinutes) }
     var themeMode by remember { mutableStateOf(initialProfile.themeMode) }
+    var formError by remember { mutableStateOf<String?>(null) }
+    val stepProgress by animateFloatAsState(
+        targetValue = if (step == 0) 0.5f else 1.0f,
+    )
 
     val testInputs = remember(calibrationTests) {
         mutableStateMapOf<String, String>().apply {
-            calibrationTests.forEach { put(it.id, if (it.isWeightBased) "40" else "12") }
+            calibrationTests.forEach { put(it.id, "") }
         }
     }
 
     fun buildProfile() = initialProfile.copy(
         name = name.trim(),
         sex = sex,
-        age = ageText.toIntOrNull()?.coerceIn(14, 90) ?: 25,
-        heightCm = heightText.toIntOrNull()?.coerceIn(130, 230) ?: 178,
-        weightKg = weightText.replace(",", ".").toFloatOrNull()?.coerceIn(35f, 220f) ?: 75f,
+        age = ageText.toIntOrNull()?.coerceIn(14, 90) ?: initialProfile.age,
+        heightCm = heightText.toIntOrNull()?.coerceIn(130, 230) ?: initialProfile.heightCm,
+        weightKg = weightText.replace(",", ".").toFloatOrNull()?.coerceIn(35f, 220f) ?: initialProfile.weightKg,
         goal = goal,
         experience = experience,
         injuries = injuries.trim(),
@@ -115,6 +122,27 @@ fun OnboardingScreen(
         sessionDurationMinutes = durationMin,
         themeMode = themeMode,
     )
+
+    fun profileError(): String? {
+        if (name.trim().isBlank()) return "Введи имя"
+        val age = ageText.toIntOrNull()
+        if (age == null || age !in 14..90) return "Возраст должен быть от 14 до 90"
+        val height = heightText.toIntOrNull()
+        if (height == null || height !in 130..230) return "Рост должен быть от 130 до 230 см"
+        val weight = weightText.replace(",", ".").toFloatOrNull()
+        if (weight == null || weight !in 35f..220f) return "Вес должен быть от 35 до 220 кг"
+        return null
+    }
+
+    fun submitProfile(block: (UserProfile) -> Unit) {
+        val error = profileError()
+        if (error != null) {
+            formError = error
+            return
+        }
+        formError = null
+        block(buildProfile())
+    }
 
     Column(
         modifier = Modifier
@@ -133,8 +161,20 @@ fun OnboardingScreen(
             text = if (step == 0) "Шаг 1 из 2" else "Шаг 2 из 2",
             highlighted = true,
         )
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(
+            progress = { stepProgress },
+            modifier = Modifier.fillMaxWidth(),
+            color = c.accent,
+            trackColor = c.surfaceHighlight,
+        )
 
         Spacer(Modifier.height(16.dp))
+
+        formError?.let { message ->
+            Text(text = message, color = c.danger, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(8.dp))
+        }
 
         if (step == 0) {
             Text("Выбери тренера и стиль", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
@@ -291,9 +331,10 @@ fun OnboardingScreen(
                 text = if (isBusy) "Подготовка теста..." else "Перейти к тесту силы",
                 enabled = !isBusy,
                 onClick = {
-                    val p = buildProfile()
-                    onPrepareCalibration(p)
-                    step = 1
+                    submitProfile { p ->
+                        onPrepareCalibration(p)
+                        step = 1
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -301,7 +342,7 @@ fun OnboardingScreen(
             CoachSecondaryButton(
                 text = "Пройти тест позже",
                 enabled = !isBusy,
-                onClick = { onSkipCalibration(buildProfile()) },
+                onClick = { submitProfile(onSkipCalibration) },
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
@@ -369,15 +410,28 @@ fun OnboardingScreen(
                         text = if (isBusy) "Создаём план..." else "Запустить программу",
                         enabled = !isBusy,
                         onClick = {
-                            val inputs = calibrationTests.map { item ->
-                                CalibrationResultInput(
-                                    testId = item.id,
-                                    name = item.name,
-                                    value = testInputs[item.id]?.toFloatOrNull() ?: 0f,
-                                    unit = item.unit,
-                                )
+                            val profileIssue = profileError()
+                            val badTest = calibrationTests.firstOrNull { item ->
+                                val v = testInputs[item.id]?.toFloatOrNull()
+                                v == null || v <= 0f
                             }
-                            onSubmitCalibration(buildProfile(), inputs)
+                            when {
+                                calibrationTests.isEmpty() -> formError = "Тесты ещё не загружены, попробуй позже"
+                                profileIssue != null -> formError = profileIssue
+                                badTest != null -> formError = "Заполни все тесты силы положительными числами"
+                                else -> {
+                                    formError = null
+                                    val inputs = calibrationTests.map { item ->
+                                        CalibrationResultInput(
+                                            testId = item.id,
+                                            name = item.name,
+                                            value = testInputs[item.id]?.toFloatOrNull() ?: 0f,
+                                            unit = item.unit,
+                                        )
+                                    }
+                                    onSubmitCalibration(buildProfile(), inputs)
+                                }
+                            }
                         },
                         modifier = Modifier.weight(0.6f),
                     )
@@ -386,7 +440,7 @@ fun OnboardingScreen(
                 CoachSecondaryButton(
                     text = "Пройти тест позже",
                     enabled = !isBusy,
-                    onClick = { onSkipCalibration(buildProfile()) },
+                    onClick = { submitProfile(onSkipCalibration) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

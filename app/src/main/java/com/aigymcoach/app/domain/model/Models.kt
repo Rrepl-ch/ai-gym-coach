@@ -37,12 +37,12 @@ enum class RankTier(
     val minXp: Int,
 ) {
     SHRIMPY(1, "Хлюпик", 0),
-    NOVICE(2, "Новичок", 250),
-    AMATEUR(3, "Любитель", 650),
-    STURDY(4, "Крепыш", 1250),
-    ATHLETE(5, "Атлет", 2100),
-    HUNK(6, "Качок", 3300),
-    BIG_GUY(7, "Здоровяк", 5000);
+    NOVICE(2, "Новичок", 600),
+    AMATEUR(3, "Любитель", 1800),
+    STURDY(4, "Крепыш", 4000),
+    ATHLETE(5, "Атлет", 7500),
+    HUNK(6, "Качок", 12000),
+    BIG_GUY(7, "Здоровяк", 18000);
 
     companion object {
         fun fromXp(xp: Int): RankTier =

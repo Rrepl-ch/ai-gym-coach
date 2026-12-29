@@ -14,5 +14,14 @@
 ## Сборка и выпуск обновлений
 1. Увеличь `versionCode` и `versionName` в `app/build.gradle.kts`.
 2. Создай и запушь тег `vX.Y.Z` (например `v1.0.2`).
-3. GitHub Actions автоматически соберёт `app-debug.apk` (подписанный тем же ключом из секрета `ANDROID_KEYSTORE_BASE64`) и опубликует GitHub Release.
+3. GitHub Actions автоматически соберёт подписанный `app-release.apk` и опубликует GitHub Release.
 4. Приложение само найдёт свежую версию, скачает APK и откроет системный установщик.
+
+Для release-сборки в GitHub необходимо добавить секреты (`Settings → Secrets and variables → Actions`):
+
+- `ANDROID_KEYSTORE_BASE64` — Base64-код keystore (`.jks` или `.keystore`).
+- `ANDROID_KEYSTORE_PASSWORD` — пароль keystore.
+- `ANDROID_KEY_ALIAS` — алиас ключа подписи.
+- `ANDROID_KEY_PASSWORD` — пароль ключа подписи.
+
+Для OTA-обновлений используй ключ, которым были подписаны предыдущие release-версии.

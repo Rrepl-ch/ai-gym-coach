@@ -42,7 +42,10 @@ import androidx.compose.ui.unit.sp
 import com.aigymcoach.app.domain.model.AppThemeMode
 import com.aigymcoach.app.domain.model.KbjuTargets
 import com.aigymcoach.app.domain.model.RankProgress
+import com.aigymcoach.app.domain.model.RankTier
 import com.aigymcoach.app.presentation.theme.CoachTheme
+
+val ScreenBottomPadding = 110.dp
 
 @Composable
 fun CoachCard(
@@ -207,7 +210,7 @@ fun CompactRankBar(
                         color = c.textPrimary,
                     )
                     Text(
-                        text = "Ранг ${tier.level} из 7",
+                        text = "Ранг ${tier.level} из ${RankTier.entries.size}",
                         style = MaterialTheme.typography.labelSmall,
                         color = c.textMuted,
                     )

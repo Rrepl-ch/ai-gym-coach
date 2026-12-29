@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.aigymcoach.app.data.local.PendingSyncDao
 import com.aigymcoach.app.data.repository.GymCoachRepository
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -18,13 +19,19 @@ class SyncQueueWorker(
 ) : CoroutineWorker(appContext, params), KoinComponent {
 
     private val repository: GymCoachRepository by inject()
+    private val pendingSyncDao: PendingSyncDao by inject()
 
     override suspend fun doWork(): Result {
         return runCatching {
-            repository.flushPendingSyncQueue()
-            Result.success()
+            repository.flushPendingSyncQueue(force = false)
+            val remainingTasks = pendingSyncDao.getAll()
+            when {
+                remainingTasks.isEmpty() -> Result.success()
+                runAttemptCount < 5 -> Result.retry()
+                else -> Result.failure()
+            }
         }.getOrElse {
-            Result.retry()
+            if (runAttemptCount >= 3) Result.failure() else Result.retry()
         }
     }
 
@@ -40,7 +47,7 @@ class SyncQueueWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.KEEP,
                 request,
             )
         }

@@ -1,7 +1,7 @@
 package com.aigymcoach.app.presentation.screens
 
+import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -30,15 +30,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.aigymcoach.app.BuildConfig
 import com.aigymcoach.app.core.update.UpdateState
+import com.aigymcoach.app.core.util.WorkoutCsvExporter
 import com.aigymcoach.app.domain.model.AppThemeMode
 import com.aigymcoach.app.domain.model.LlmConnectionStatus
 import com.aigymcoach.app.domain.model.LlmSettings
@@ -50,8 +53,17 @@ import com.aigymcoach.app.presentation.components.CoachCard
 import com.aigymcoach.app.presentation.components.CoachPrimaryButton
 import com.aigymcoach.app.presentation.components.CoachSecondaryButton
 import com.aigymcoach.app.presentation.components.CompactRankBar
+import com.aigymcoach.app.presentation.components.ScreenBottomPadding
 import com.aigymcoach.app.presentation.theme.CoachTheme
 import com.aigymcoach.app.presentation.viewmodel.MainUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val PROFILE_WEEK_DAYS = listOf(1 to "Пн", 2 to "Вт", 3 to "Ср", 4 to "Чт", 5 to "Пт", 6 to "Сб", 7 to "Вс")
 
@@ -73,6 +85,9 @@ fun ProfileScreen(
     onCheckUpdates: () -> Unit,
 ) {
     val c = CoachTheme.colors
+    val context = LocalContext.current
+    val exportScope = rememberCoroutineScope()
+    var exportError by remember { mutableStateOf<String?>(null) }
     var showLlmDialog by remember { mutableStateOf(false) }
     var showAiMemoryDialog by remember { mutableStateOf(false) }
     var showProfileEditDialog by remember { mutableStateOf(false) }
@@ -85,7 +100,7 @@ fun ProfileScreen(
             start = 16.dp,
             end = 16.dp,
             top = 14.dp,
-            bottom = 110.dp,
+            bottom = ScreenBottomPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -183,7 +198,7 @@ fun ProfileScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CoachBadge(text = "${state.profile.age} лет")
                     CoachBadge(text = "${state.profile.heightCm} см")
-                    CoachBadge(text = "${state.profile.weightKg.toInt()} кг")
+                    CoachBadge(text = "${state.profile.weightKg.toString().removeSuffix(".0")} кг")
                     CoachBadge(text = "${state.profile.sessionDurationMinutes} мин")
                 }
                 Spacer(Modifier.height(8.dp))
@@ -262,6 +277,65 @@ fun ProfileScreen(
             }
         }
 
+        // Workout history export
+        item {
+            CoachCard {
+                Text("История тренировок", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                Spacer(Modifier.height(8.dp))
+                CoachSecondaryButton(
+                    text = "Экспорт истории (CSV)",
+                    enabled = state.workoutLogs.isNotEmpty(),
+                    onClick = {
+                        exportError = null
+                        val workoutLogs = state.workoutLogs
+                        exportScope.launch {
+                            try {
+                                val exportFile = withContext(Dispatchers.IO) {
+                                    val timestamp = SimpleDateFormat(
+                                        "yyyyMMdd_HHmmss",
+                                        Locale.getDefault(),
+                                    ).format(Date())
+                                    val exportDir = File(context.cacheDir, "exports")
+                                    if (!exportDir.isDirectory && !exportDir.mkdirs() && !exportDir.isDirectory) {
+                                        throw IOException("Не удалось создать папку экспорта")
+                                    }
+                                    val file = File(exportDir, "workout_history_$timestamp.csv")
+                                    file.writeText(WorkoutCsvExporter.toDetailedCsv(workoutLogs))
+                                    file
+                                }
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    exportFile,
+                                )
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/csv"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(shareIntent, "Поделиться историей"),
+                                )
+                            } catch (e: IOException) {
+                                exportError = "Не удалось экспортировать историю: ${e.message ?: "ошибка записи файла"}"
+                            } catch (e: SecurityException) {
+                                exportError = "Нет доступа к файлу экспорта: ${e.message ?: "недостаточно разрешений"}"
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                exportError?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = message,
+                        color = c.danger,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+
         // GitHub OTA Updates card
         item {
             CoachCard {
@@ -295,6 +369,35 @@ fun ProfileScreen(
                     enabled = updateState !is UpdateState.Checking && updateState !is UpdateState.Downloading,
                     onClick = onCheckUpdates,
                     modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        // About app
+        item {
+            CoachCard {
+                Text(
+                    text = "О приложении",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.textPrimary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "AI Gym Coach",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.textPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Версия ${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.textSecondary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Тема тренера: ${state.themeMode.coachName} (${state.themeMode.displayTitle})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.textSecondary,
                 )
             }
         }
@@ -365,6 +468,7 @@ private fun LlmSettingsDialog(
     var modelId by remember { mutableStateOf(initial.modelId) }
     var visionModelId by remember { mutableStateOf(initial.visionModelId) }
     var customExerciseUrl by remember { mutableStateOf(initial.customExerciseApiUrl) }
+    var customExerciseApiKey by remember { mutableStateOf(initial.customExerciseApiKey) }
 
     fun current() = LlmSettings(
         baseUrl = baseUrl.trim().ifBlank { LlmSettings.DEFAULT_OPENROUTER_BASE_URL },
@@ -372,7 +476,7 @@ private fun LlmSettingsDialog(
         modelId = modelId.trim().ifBlank { LlmSettings.DEFAULT_MODEL_ID },
         visionModelId = visionModelId.trim(),
         customExerciseApiUrl = customExerciseUrl.trim(),
-        customExerciseApiKey = initial.customExerciseApiKey,
+        customExerciseApiKey = customExerciseApiKey.trim(),
     )
 
     AlertDialog(
@@ -441,8 +545,20 @@ private fun LlmSettingsDialog(
                 )
                 OutlinedTextField(
                     value = customExerciseUrl,
-                    onValueChange = { customExerciseUrl = it },
+                    onValueChange = {
+                        customExerciseUrl = it
+                        customExerciseApiKey = ""
+                    },
                     label = { Text("Свой URL базы упражнений") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = c.buttonShape,
+                )
+                OutlinedTextField(
+                    value = customExerciseApiKey,
+                    onValueChange = { customExerciseApiKey = it },
+                    label = { Text("Ключ для своей базы упражнений") },
+                    visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = c.buttonShape,
@@ -488,10 +604,11 @@ private fun ProfileEditDialog(
     val c = CoachTheme.colors
     var ageText by remember { mutableStateOf(initial.age.toString()) }
     var heightText by remember { mutableStateOf(initial.heightCm.toString()) }
-    var weightText by remember { mutableStateOf(initial.weightKg.toInt().toString()) }
+    var weightText by remember { mutableStateOf(initial.weightKg.toString()) }
     var goal by remember { mutableStateOf(initial.goal) }
     var injuries by remember { mutableStateOf(initial.injuries) }
     var days by remember { mutableStateOf(initial.trainingDays.toSet()) }
+    var formError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -529,6 +646,13 @@ private fun ProfileEditDialog(
                         shape = c.buttonShape,
                     )
                 }
+                formError?.let { message ->
+                    Text(
+                        text = message,
+                        color = c.danger,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     UserGoal.entries.forEach { g ->
                         FilterChip(
@@ -561,11 +685,27 @@ private fun ProfileEditDialog(
         },
         confirmButton = {
             TextButton(onClick = {
+                val age = ageText.toIntOrNull()
+                if (age == null || age !in 14..90) {
+                    formError = "Возраст должен быть от 14 до 90"
+                    return@TextButton
+                }
+                val height = heightText.toIntOrNull()
+                if (height == null || height !in 130..230) {
+                    formError = "Рост должен быть от 130 до 230 см"
+                    return@TextButton
+                }
+                val weight = weightText.replace(",", ".").toFloatOrNull()
+                if (weight == null || weight !in 35f..220f) {
+                    formError = "Вес должен быть от 35 до 220 кг"
+                    return@TextButton
+                }
+                formError = null
                 onSave(
                     initial.copy(
-                        age = ageText.toIntOrNull()?.coerceIn(14, 90) ?: initial.age,
-                        heightCm = heightText.toIntOrNull()?.coerceIn(130, 230) ?: initial.heightCm,
-                        weightKg = weightText.toFloatOrNull()?.coerceIn(35f, 220f) ?: initial.weightKg,
+                        age = age,
+                        heightCm = height,
+                        weightKg = weight,
                         goal = goal,
                         trainingDays = days.sorted().ifEmpty { listOf(1, 3, 5) },
                         injuries = injuries.trim(),

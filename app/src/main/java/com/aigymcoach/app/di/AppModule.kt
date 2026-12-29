@@ -12,17 +12,19 @@ import com.aigymcoach.app.data.media.ExerciseMediaProvider
 import com.aigymcoach.app.data.repository.GymCoachRepository
 import com.aigymcoach.app.presentation.viewmodel.MainViewModel
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
+import java.util.concurrent.TimeUnit
 
 val appModule = module {
     single {
         Json {
             ignoreUnknownKeys = true
-            isLenient = true
+            isLenient = false
             encodeDefaults = true
-            coerceInputValues = true
+            coerceInputValues = false
         }
     }
 
@@ -46,9 +48,19 @@ val appModule = module {
     single { EntityMappers(get()) }
     single { SecureSettingsStore(androidContext()) }
     single { AppLauncherIconManager(androidContext()) }
-    single { AppUpdateManager(androidContext(), get()) }
-    single { OpenRouterClient(get()) }
-    single<ExerciseMediaProvider> { DefaultExerciseMediaProvider(get(), get(), get()) }
+
+    single {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    single { AppUpdateManager(androidContext(), get(), get()) }
+    single { OpenRouterClient(get(), get()) }
+    single<ExerciseMediaProvider> { DefaultExerciseMediaProvider(get(), get(), get(), get()) }
 
     single {
         GymCoachRepository(

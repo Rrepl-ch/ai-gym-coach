@@ -97,11 +97,10 @@ object OfflineProgramGenerator {
         return offsets.mapIndexed { idx, offset ->
             val week = (offset / 7) + 1
             val isDeload = week == 4
-            val progression = when (week) {
-                1 -> 1.0f
-                2 -> 1.04f
-                3 -> 1.08f
-                else -> 0.72f
+            val progression = if (isDeload) {
+                0.72f
+            } else {
+                java.lang.Math.pow(1.025, (week - 1).toDouble()).toFloat()
             }
             val setsMain = if (isDeload) 2 else if (week == 3) 4 else 3
             val setsAux = if (isDeload) 2 else 3
@@ -172,8 +171,8 @@ object OfflineProgramGenerator {
             return listOf(
                 PlannedExercise("barbell_squat", "Приседания со штангой", "Квадрицепсы", listOf("Ягодицы", "Кор"), setsMain, "8–10", roundTo2_5(baseSquat * progression), 120),
                 PlannedExercise("romanian_deadlift", "Румынская тяга", "Бицепс бедра", listOf("Ягодицы", "Поясница"), setsMain, "8–10", roundTo2_5(baseRdl * progression), 120),
-                PlannedExercise("walking_lunges", "Выпады с гантелями", "Квадрицепсы", listOf("Ягодицы"), setsAux, "10–12", roundTo2_5(baseOhp * progression), 90),
-                PlannedExercise("calf_raise", "Подъём на носки стоя", "Икры", emptyList(), setsAux, "12–15", roundTo2_5(baseRow * progression * 0.6f), 60),
+                PlannedExercise("walking_lunges", "Выпады с гантелями", "Квадрицепсы", listOf("Ягодицы"), setsAux, "10–12", roundTo2_5(baseSquat * progression * 0.5f), 90),
+                PlannedExercise("calf_raise", "Подъём на носки стоя", "Икры", emptyList(), setsAux, "12–15", roundTo2_5(baseSquat * progression * 0.35f), 60),
                 PlannedExercise("plank", "Планка", "Кор", listOf("Плечи"), 3, "45 сек", 0f, 60, isBodyweight = true),
             )
         }
@@ -183,7 +182,7 @@ object OfflineProgramGenerator {
                 PlannedExercise("barbell_squat", "Приседания со штангой", "Квадрицепсы", listOf("Ягодицы", "Кор"), setsMain, "8–10", roundTo2_5(baseSquat * progression), 120),
                 PlannedExercise("bench_press", "Жим штанги лёжа", "Грудь", listOf("Трицепс", "Передняя дельта"), setsMain, "8–10", roundTo2_5(baseBench * progression), 120),
                 PlannedExercise("seated_cable_row", "Тяга горизонтального блока", "Средняя спина", listOf("Широчайшие", "Бицепс"), setsMain, "10–12", roundTo2_5(baseRow * progression), 90),
-                PlannedExercise("lateral_raise", "Махи гантелями в стороны", "Средняя дельта", listOf("Трапеции"), setsAux, "12–15", roundTo2_5((baseOhp * 0.55f).coerceAtLeast(4f)), 60),
+                PlannedExercise("lateral_raise", "Махи гантелями в стороны", "Средняя дельта", listOf("Трапеции"), setsAux, "12–15", roundTo2_5((baseOhp * 0.55f * progression).coerceAtLeast(4f)), 60),
                 PlannedExercise("plank", "Планка", "Кор", listOf("Плечи"), 3, "45 сек", 0f, 60, isBodyweight = true),
             )
             1 -> listOf(

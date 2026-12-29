@@ -16,9 +16,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,7 +36,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.aigymcoach.app.domain.model.WorkoutLog
@@ -34,6 +46,8 @@ import com.aigymcoach.app.presentation.components.CoachBadge
 import com.aigymcoach.app.presentation.components.CoachCard
 import com.aigymcoach.app.presentation.components.CoachPrimaryButton
 import com.aigymcoach.app.presentation.components.CompactRankBar
+import com.aigymcoach.app.presentation.components.ScreenBottomPadding
+import com.aigymcoach.app.presentation.components.StrengthChart
 import com.aigymcoach.app.presentation.theme.CoachTheme
 import com.aigymcoach.app.presentation.viewmodel.MainUiState
 import java.io.File
@@ -42,6 +56,7 @@ import java.io.File
 fun ProgressScreen(
     state: MainUiState,
     onOpenPhotoSheet: () -> Unit,
+    onDeletePhotoCheckIn: (String) -> Unit,
 ) {
     val c = CoachTheme.colors
     val recentLogsChrono = state.workoutLogs.sortedBy { it.createdAtMillis }.takeLast(8)
@@ -54,7 +69,7 @@ fun ProgressScreen(
             start = 16.dp,
             end = 16.dp,
             top = 14.dp,
-            bottom = 110.dp,
+            bottom = ScreenBottomPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -107,6 +122,11 @@ fun ProgressScreen(
             }
         }
 
+        // Strength progress
+        item {
+            StrengthProgressSection(logs = state.workoutLogs)
+        }
+
         // Photo gallery "До / После"
         item {
             Row(
@@ -145,6 +165,7 @@ fun ProgressScreen(
             }
         } else {
             items(state.photoCheckIns, key = { it.id }) { item ->
+                var showDeleteDialog by remember(item.id) { mutableStateOf(false) }
                 CoachCard(contentPadding = PaddingValues(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -172,6 +193,8 @@ fun ProgressScreen(
                             model = File(item.localPath),
                             contentDescription = item.dateIso,
                             contentScale = ContentScale.Crop,
+                            placeholder = ColorPainter(c.surfaceElevated),
+                            error = ColorPainter(c.surfaceHighlight),
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -193,6 +216,41 @@ fun ProgressScreen(
                         Spacer(Modifier.height(6.dp))
                         CoachBadge(text = "Ожидает анализа", colorOverride = c.warning)
                     }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = { showDeleteDialog = true },
+                    ) {
+                        Text(text = "Удалить фотоотчёт", color = c.warning)
+                    }
+                }
+                if (showDeleteDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showDeleteDialog = false },
+                        containerColor = c.surface,
+                        shape = c.cardShape,
+                        title = { Text("Удалить фотоотчёт?", color = c.textPrimary) },
+                        text = {
+                            Text(
+                                text = "Фото и запись будут удалены с устройства.",
+                                color = c.textSecondary,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showDeleteDialog = false
+                                    onDeletePhotoCheckIn(item.id)
+                                },
+                            ) {
+                                Text(text = "Удалить", color = c.warning)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showDeleteDialog = false }) {
+                                Text(text = "Отмена", color = c.textSecondary)
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -252,6 +310,89 @@ fun ProgressScreen(
 }
 
 @Composable
+private fun StrengthProgressSection(logs: List<WorkoutLog>) {
+    val c = CoachTheme.colors
+    val exerciseNames = remember(logs) {
+        logs
+            .flatMap { log -> log.exercises.map { it.exerciseName } }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    var selectedExercise by remember { mutableStateOf<String?>(null) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    val activeExercise = exerciseNames.firstOrNull { it == selectedExercise }
+        ?: exerciseNames.firstOrNull()
+
+    CoachCard {
+        Text(
+            text = "Прогресс силы",
+            style = MaterialTheme.typography.titleMedium,
+            color = c.textPrimary,
+        )
+        Spacer(Modifier.height(10.dp))
+        if (activeExercise == null) {
+            Text(
+                text = "Упражнения появятся после завершения тренировки.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textMuted,
+            )
+        } else {
+            val selectedName = activeExercise
+            Text(
+                text = "Упражнение",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.textMuted,
+            )
+            Spacer(Modifier.height(4.dp))
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = c.buttonShape,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
+                ) {
+                    Text(
+                        text = selectedName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = c.surface,
+                    shape = c.cardShape,
+                ) {
+                    exerciseNames.forEach { name ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = name,
+                                    color = if (name == selectedName) c.accent else c.textPrimary,
+                                )
+                            },
+                            onClick = {
+                                selectedExercise = name
+                                menuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            StrengthChart(
+                logs = logs,
+                exerciseName = selectedName,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
     val c = CoachTheme.colors
     CoachCard(modifier = modifier, contentPadding = PaddingValues(12.dp)) {
@@ -274,17 +415,21 @@ private fun VolumeChart(logs: List<WorkoutLog>, modifier: Modifier = Modifier) {
         val stepX = if (logs.size > 1) (w - pad * 2) / (logs.size - 1) else 0f
 
         val path = Path()
+        val centers = mutableListOf<Offset>()
         logs.forEachIndexed { i, log ->
             val x = pad + i * stepX
             val normalized = (log.totalVolumeKg - minVal) / span
             val y = h - pad - normalized * (h - pad * 2)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            drawCircle(color = c.accent, radius = 6f, center = Offset(x, y))
+            centers.add(Offset(x, y))
         }
         drawPath(
             path = path,
             color = c.accent,
             style = Stroke(width = 4f, cap = StrokeCap.Round),
         )
+        centers.forEach { center ->
+            drawCircle(color = c.accent, radius = 6f, center = center)
+        }
     }
 }

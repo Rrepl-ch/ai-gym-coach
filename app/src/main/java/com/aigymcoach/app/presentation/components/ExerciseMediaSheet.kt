@@ -116,7 +116,11 @@ fun ExerciseMediaSheet(
 
                     else -> {
                         SubcomposeAsyncImage(
-                            model = if (retryKey == 0) exercise.mediaUrl else "${exercise.mediaUrl}?r=$retryKey",
+                            model = if (retryKey == 0 || !exercise.mediaUrl.startsWith("http")) {
+                                exercise.mediaUrl
+                            } else {
+                                "${exercise.mediaUrl}?r=$retryKey"
+                            },
                             contentDescription = exercise.name,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),

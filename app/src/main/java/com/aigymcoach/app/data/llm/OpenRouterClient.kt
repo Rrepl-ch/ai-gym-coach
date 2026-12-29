@@ -13,7 +13,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 class VisionNotSupportedException(message: String) : IOException(message)
 
@@ -26,13 +25,8 @@ class LlmApiException(message: String, val code: Int = -1) : IOException(message
  */
 class OpenRouterClient(
     private val json: Json,
+    private val httpClient: OkHttpClient,
 ) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
-
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun requestRawCompletion(
@@ -91,7 +85,7 @@ class OpenRouterClient(
             .post(bodyStr.toRequestBody(jsonMediaType))
             .build()
 
-        client.newCall(request).execute().use { response ->
+        httpClient.newCall(request).execute().use { response ->
             val rawBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 if (imageDataUrl != null && looksLikeVisionUnsupported(response.code, rawBody)) {

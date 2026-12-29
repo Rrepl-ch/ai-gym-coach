@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -35,9 +36,41 @@ fun UpdateDialog(
     val shouldShow = state is UpdateState.Available ||
         state is UpdateState.Downloading ||
         state is UpdateState.ReadyToInstall ||
-        state is UpdateState.NeedsInstallPermission
+        state is UpdateState.NeedsInstallPermission ||
+        state is UpdateState.Error
 
     if (!shouldShow) return
+
+    if (state is UpdateState.Error) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = c.surface,
+            shape = c.cardShape,
+            title = {
+                Text(
+                    text = "Ошибка обновления",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = c.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Закрыть", color = c.accent)
+                }
+            },
+        )
+        return
+    }
 
     val info = when (state) {
         is UpdateState.Available -> state.info
@@ -66,23 +99,36 @@ fun UpdateDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 when (state) {
                     is UpdateState.Available -> {
-                        if (info.sizeBytes > 0L) {
-                            val mb = "%.1f МБ".format(info.sizeBytes / (1024f * 1024f))
-                            Text(
-                                text = "Размер файла: $mb",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.textMuted,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                        }
                         Text(
-                            text = info.changelog.ifBlank { "Свежая сборка с GitHub Releases готова к установке." },
+                            text = "Свежая сборка с GitHub Releases готова к установке.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.textSecondary,
                         )
+                        if (info.changelog.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = info.changelog,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.textSecondary,
+                            )
+                        }
+                        if (info.sizeBytes > 0L) {
+                            Spacer(Modifier.height(8.dp))
+                            val mb = "%.1f МБ".format(info.sizeBytes / (1024f * 1024f))
+                            Text(
+                                text = "Размер APK: $mb",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.textMuted,
+                            )
+                        }
                     }
 
                     is UpdateState.Downloading -> {
@@ -126,13 +172,22 @@ fun UpdateDialog(
         },
         confirmButton = {
             when (state) {
-                is UpdateState.Available -> TextButton(onClick = { onDownload(info) }) {
+                is UpdateState.Available -> TextButton(
+                    onClick = { onDownload(info) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Обновить", color = c.accent)
                 }
-                is UpdateState.ReadyToInstall -> TextButton(onClick = { onInstall(info, state.apkFile) }) {
+                is UpdateState.ReadyToInstall -> TextButton(
+                    onClick = { onInstall(info, state.apkFile) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Установить", color = c.accent)
                 }
-                is UpdateState.NeedsInstallPermission -> TextButton(onClick = { onInstall(info, state.apkFile) }) {
+                is UpdateState.NeedsInstallPermission -> TextButton(
+                    onClick = { onInstall(info, state.apkFile) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Установить", color = c.accent)
                 }
                 else -> Unit
@@ -140,7 +195,10 @@ fun UpdateDialog(
         },
         dismissButton = {
             if (state !is UpdateState.Downloading) {
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Позже", color = c.textSecondary)
                 }
             }

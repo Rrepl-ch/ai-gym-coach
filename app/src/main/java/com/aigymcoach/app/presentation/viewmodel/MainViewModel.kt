@@ -25,6 +25,8 @@ import com.aigymcoach.app.domain.model.SetLogEntry
 import com.aigymcoach.app.domain.model.UserProfile
 import com.aigymcoach.app.domain.model.WorkoutLog
 import com.aigymcoach.app.domain.model.WorkoutPlan
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,8 +39,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
 
+@Serializable
 data class ActiveWorkoutState(
     val plan: WorkoutPlan,
     val startedAtMillis: Long,
@@ -65,16 +71,17 @@ data class MainUiState(
     val llmSettings: LlmSettings = LlmSettings(),
     val pendingSyncCount: Int = 0,
     val isReady: Boolean = false,
+    val todayIso: String = LocalDate.now().toString(),
 ) {
     val todayPlan: WorkoutPlan?
         get() {
-            val today = LocalDate.now().toString()
+            val today = todayIso
             return workoutPlans.firstOrNull { it.dateIso == today && !it.isCompleted }
         }
 
     val nextUpcomingPlan: WorkoutPlan?
         get() {
-            val today = LocalDate.now().toString()
+            val today = todayIso
             return workoutPlans.firstOrNull { it.dateIso >= today && !it.isCompleted }
         }
 }
@@ -93,6 +100,8 @@ class MainViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _todayIso = MutableStateFlow(LocalDate.now().toString())
+
     private val _connectionStatus = MutableStateFlow<LlmConnectionStatus>(LlmConnectionStatus.Idle)
     val connectionStatus: StateFlow<LlmConnectionStatus> = _connectionStatus.asStateFlow()
 
@@ -100,6 +109,7 @@ class MainViewModel(
     val coachBubble: StateFlow<CoachBubbleState> = _coachBubble.asStateFlow()
 
     private val _activeWorkout = MutableStateFlow<ActiveWorkoutState?>(null)
+    private val activeWorkoutJson = Json { ignoreUnknownKeys = true }
     val activeWorkout: StateFlow<ActiveWorkoutState?> = _activeWorkout.asStateFlow()
 
     private val _calibrationTests = MutableStateFlow<List<CalibrationTestItem>>(emptyList())
@@ -145,7 +155,8 @@ class MainViewModel(
         ) { llm, syncCount ->
             llm to syncCount
         },
-    ) { core, lists, extra ->
+        _todayIso,
+    ) { core, lists, extra, todayIso ->
         val profile = core.b ?: UserProfile(themeMode = core.a)
         val athlete = core.c ?: AthleteState()
         MainUiState(
@@ -160,6 +171,7 @@ class MainViewModel(
             llmSettings = extra.first,
             pendingSyncCount = extra.second,
             isReady = true,
+            todayIso = todayIso,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -168,6 +180,21 @@ class MainViewModel(
     )
 
     init {
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000)
+                _todayIso.value = LocalDate.now().toString()
+            }
+        }
+
+        viewModelScope.launch {
+            updateState.collect { state ->
+                if (state is UpdateState.Error) {
+                    _events.tryEmit(state.message)
+                }
+            }
+        }
+
         viewModelScope.launch {
             repository.initializeDefaults()
             val currentState = uiState.value
@@ -194,6 +221,34 @@ class MainViewModel(
                     _coachBubble.update { prev ->
                         prev.copy(emotion = em, message = st.coachLastComment)
                     }
+                }
+            }
+        }
+
+        // Restore and persist the active workout across process death
+        viewModelScope.launch {
+            val saved = repository.loadActiveWorkoutJson()
+            if (saved != null) {
+                val restored = runCatching {
+                    activeWorkoutJson.decodeFromString(ActiveWorkoutState.serializer(), saved)
+                }.getOrNull()
+                if (restored != null) {
+                    _activeWorkout.value = restored.copy(restSecondsRemaining = 0, restTimerActive = false)
+                }
+            }
+        }
+        var lastPersisted: ActiveWorkoutState? = null
+        viewModelScope.launch {
+            _activeWorkout.collect { state ->
+                val normalized = state?.copy(restSecondsRemaining = 0, restTimerActive = false)
+                if (normalized != lastPersisted) {
+                    lastPersisted = normalized
+                    val encoded = normalized?.let {
+                        runCatching {
+                            activeWorkoutJson.encodeToString(ActiveWorkoutState.serializer(), it)
+                        }.getOrNull()
+                    }
+                    repository.saveActiveWorkoutJson(encoded)
                 }
             }
         }
@@ -292,12 +347,10 @@ class MainViewModel(
     fun testLlmConnection(settings: LlmSettings) {
         viewModelScope.launch {
             _connectionStatus.value = LlmConnectionStatus.Checking
-            repository.saveLlmSettings(settings)
             val mode = uiState.value.themeMode
             val res = repository.testConnection(settings, mode)
             res.onSuccess { msg ->
                 _connectionStatus.value = LlmConnectionStatus.Success(msg)
-                _coachBubble.value = CoachBubbleState(CoachEmotion.PROUD, msg, expanded = true)
             }.onFailure { err ->
                 _connectionStatus.value = LlmConnectionStatus.Error(
                     err.message ?: "Не удалось подключиться к API",
@@ -309,38 +362,59 @@ class MainViewModel(
     fun syncExerciseDatabase() {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.syncExerciseDatabase()
-            res.onSuccess { count ->
-                _events.tryEmit("База упражнений обновлена: $count позиций")
-            }.onFailure { err ->
-                _events.tryEmit(err.message ?: "Не удалось обновить базу упражнений")
+            try {
+                val res = repository.syncExerciseDatabase()
+                res.onSuccess { count ->
+                    _events.tryEmit("База упражнений обновлена: $count позиций")
+                }.onFailure { err ->
+                    _events.tryEmit(err.message ?: "Не удалось обновить базу упражнений")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось обновить базу упражнений")
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
     fun prepareCalibration(profile: UserProfile) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveUserProfile(profile)
-            val mode = profile.themeMode
-            val (em, thinking) = OfflineCoachLines.thinking(mode)
-            _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
-            val (tests, msg) = repository.generateCalibrationTests(profile)
-            _calibrationTests.value = tests
-            _coachBubble.value = CoachBubbleState(CoachEmotion.MOTIVATE, msg, expanded = true)
-            _isBusy.value = false
+            try {
+                repository.saveUserProfile(profile)
+                val mode = profile.themeMode
+                val (em, thinking) = OfflineCoachLines.thinking(mode)
+                _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
+                val (tests, msg) = repository.generateCalibrationTests(profile)
+                _calibrationTests.value = tests
+                _coachBubble.value = CoachBubbleState(CoachEmotion.MOTIVATE, msg, expanded = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось подготовить тесты")
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun skipCalibration(profile: UserProfile, onComplete: () -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
-            val (emotion, message) = repository.skipCalibrationAndStart(profile)
-            _coachBubble.value = CoachBubbleState(emotion, message, expanded = true)
-            _isBusy.value = false
-            _events.tryEmit("Тест можно пройти позже в Сегодня или Профиль")
-            onComplete()
+            try {
+                val (emotion, message) = repository.skipCalibrationAndStart(profile)
+                _coachBubble.value = CoachBubbleState(emotion, message, expanded = true)
+                _events.tryEmit("Тест можно пройти позже в Сегодня или Профиль")
+                onComplete()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось пропустить тест")
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -349,44 +423,78 @@ class MainViewModel(
         results: List<CalibrationResultInput>,
         onComplete: () -> Unit,
     ) {
+        if (_activeWorkout.value != null) {
+            _events.tryEmit("Сначала завершите активную тренировку")
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
-            val (em, thinking) = OfflineCoachLines.thinking(profile.themeMode)
-            _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
-            val (emotion, message) = repository.completeCalibration(profile, results)
-            _coachBubble.value = CoachBubbleState(emotion, message, expanded = true)
-            _isBusy.value = false
-            onComplete()
+            try {
+                val (em, thinking) = OfflineCoachLines.thinking(profile.themeMode)
+                _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
+                val (emotion, message) = repository.completeCalibration(profile, results)
+                _coachBubble.value = CoachBubbleState(emotion, message, expanded = true)
+                onComplete()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось сохранить результаты теста")
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun generateNextMesocycle() {
+        if (_activeWorkout.value != null) {
+            _events.tryEmit("Сначала завершите активную тренировку")
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
-            val (em, thinking) = OfflineCoachLines.thinking(uiState.value.themeMode)
-            _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
-            val (emotion, message) = repository.generateNextMesocycle()
-            _coachBubble.value = CoachBubbleState(emotion, message, expanded = true)
-            _isBusy.value = false
-            _events.tryEmit("Следующий 4-недельный мезоцикл создан")
+            try {
+                val (em, thinking) = OfflineCoachLines.thinking(uiState.value.themeMode)
+                _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
+                val (emotion, message) = repository.generateNextMesocycle()
+                _coachBubble.value = CoachBubbleState(emotion, message, expanded = true)
+                _events.tryEmit("Следующий 4-недельный мезоцикл создан")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось создать мезоцикл")
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun moveNextWorkoutToToday() {
         viewModelScope.launch {
-            val moved = repository.moveNextWorkoutToToday()
-            if (moved != null) {
-                _events.tryEmit("Тренировка перенесена на сегодня")
-            } else {
-                _events.tryEmit("Нет запланированных тренировок для переноса")
+            try {
+                val moved = repository.moveNextWorkoutToToday()
+                if (moved != null) {
+                    _events.tryEmit("Тренировка перенесена на сегодня")
+                } else {
+                    _events.tryEmit("Нет запланированных тренировок для переноса")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось перенести тренировку")
             }
         }
     }
 
     fun refreshRestDayTip() {
         viewModelScope.launch {
-            val (em, msg) = repository.refreshRestDayTip()
-            _coachBubble.value = CoachBubbleState(em, msg, expanded = true)
+            try {
+                val (em, msg) = repository.refreshRestDayTip()
+                _coachBubble.value = CoachBubbleState(em, msg, expanded = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось обновить совет для дня отдыха")
+            }
         }
     }
 
@@ -394,7 +502,7 @@ class MainViewModel(
 
     fun startWorkout(plan: WorkoutPlan) {
         val initialLogs = plan.exercises.map { ex ->
-            val repsDefault = ex.targetReps.filter { it.isDigit() }.take(2).toIntOrNull() ?: 10
+            val repsDefault = Regex("\\d+").find(ex.targetReps)?.value?.toIntOrNull() ?: 10
             ExerciseLogEntry(
                 exerciseId = ex.exerciseId,
                 exerciseName = ex.name,
@@ -488,6 +596,9 @@ class MainViewModel(
                 delay(1000L)
                 remaining -= 1
                 _activeWorkout.update { it?.copy(restSecondsRemaining = remaining, restTimerActive = remaining > 0) }
+                if (remaining == 0) {
+                    repository.restFeedback()
+                }
             }
         }
     }
@@ -498,41 +609,54 @@ class MainViewModel(
     }
 
     fun finishActiveWorkout(rpe: Int, wellbeing: Int, comment: String) {
+        if (_isBusy.value) return
         val active = _activeWorkout.value ?: return
         viewModelScope.launch {
             _showFinishSheet.value = false
             _isBusy.value = true
-            restTimerJob?.cancel()
-            val durationMin = (((System.currentTimeMillis() - active.startedAtMillis) / 60000L).toInt()).coerceAtLeast(1)
-            val (em, thinking) = OfflineCoachLines.thinking(uiState.value.themeMode)
-            _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
+            try {
+                restTimerJob?.cancel()
+                val durationMin = (((System.currentTimeMillis() - active.startedAtMillis) / 60000L).toInt()).coerceAtLeast(1)
+                val (em, thinking) = OfflineCoachLines.thinking(uiState.value.themeMode)
+                _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
 
-            val (emotion, feedback) = repository.finishWorkout(
-                plan = active.plan,
-                durationMinutes = durationMin,
-                rpe = rpe,
-                wellbeing = wellbeing,
-                comment = comment,
-                exerciseLogs = active.exerciseLogs,
-            )
-            _activeWorkout.value = null
-            _coachBubble.value = CoachBubbleState(emotion, feedback, expanded = true)
-            _isBusy.value = false
-            _events.tryEmit("Тренировка завершена, опыт начислен")
+                val (emotion, feedback) = withContext(Dispatchers.IO) {
+                    repository.finishWorkout(
+                        plan = active.plan,
+                        durationMinutes = durationMin,
+                        rpe = rpe,
+                        wellbeing = wellbeing,
+                        comment = comment,
+                        exerciseLogs = active.exerciseLogs,
+                    )
+                }
+                _activeWorkout.value = null
+                _coachBubble.value = CoachBubbleState(emotion, feedback, expanded = true)
+                _events.tryEmit("Тренировка завершена, опыт начислен")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось завершить тренировку")
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     // --- Photo check-in ---
 
     fun submitPhotoCheckIn(uri: Uri, bodyWeightKg: Float?, note: String) {
+        if (_isBusy.value) return
         viewModelScope.launch {
-            _showPhotoSheet.value = false
             _isBusy.value = true
             val (em, thinking) = OfflineCoachLines.thinking(uiState.value.themeMode)
             _coachBubble.value = CoachBubbleState(em, thinking, expanded = true)
             runCatching {
-                repository.submitPhotoCheckIn(uri, bodyWeightKg, note)
+                withContext(Dispatchers.IO) {
+                    repository.submitPhotoCheckIn(uri, bodyWeightKg, note)
+                }
             }.onSuccess { res ->
+                _showPhotoSheet.value = false
                 when (res) {
                     is PhotoSubmissionResult.Analyzed -> {
                         _coachBubble.value = CoachBubbleState(res.emotion, res.coachMessage, expanded = true)
@@ -554,12 +678,35 @@ class MainViewModel(
         }
     }
 
+    fun deletePhotoCheckIn(checkInId: String) {
+        viewModelScope.launch {
+            try {
+                if (repository.deletePhotoCheckIn(checkInId)) {
+                    _events.tryEmit("Фотоотчёт удалён")
+                } else {
+                    _events.tryEmit("Фотоотчёт не найден")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось удалить фотоотчёт")
+            }
+        }
+    }
+
     fun syncPendingQueueNow() {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.flushPendingSyncQueue()
-            _isBusy.value = false
-            _events.tryEmit("Очередь синхронизации проверена")
+            try {
+                repository.flushPendingSyncQueue(force = true)
+                _events.tryEmit("Очередь синхронизации проверена")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.tryEmit(e.message ?: "Не удалось проверить очередь")
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -568,7 +715,6 @@ class MainViewModel(
             val result = updateManager.checkForUpdates(silent = false)
             when (result) {
                 UpdateState.UpToDate -> _events.tryEmit("Установлена свежая версия")
-                is UpdateState.Error -> _events.tryEmit(result.message)
                 else -> Unit
             }
         }

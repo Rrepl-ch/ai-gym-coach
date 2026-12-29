@@ -21,14 +21,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -63,6 +61,7 @@ import com.aigymcoach.app.presentation.components.CoachPrimaryButton
 import com.aigymcoach.app.presentation.components.CoachSecondaryButton
 import com.aigymcoach.app.presentation.components.CompactRankBar
 import com.aigymcoach.app.presentation.components.KbjuSummaryCard
+import com.aigymcoach.app.presentation.components.ScreenBottomPadding
 import com.aigymcoach.app.presentation.components.ThemeDecorativeTag
 import com.aigymcoach.app.presentation.theme.CoachTheme
 import com.aigymcoach.app.presentation.viewmodel.ActiveWorkoutState
@@ -72,6 +71,7 @@ import com.aigymcoach.app.presentation.viewmodel.MainUiState
 fun TodayScreen(
     state: MainUiState,
     activeWorkout: ActiveWorkoutState?,
+    isBusy: Boolean,
     onStartWorkout: (WorkoutPlan) -> Unit,
     onCancelWorkout: () -> Unit,
     onToggleSet: (Int, Int) -> Unit,
@@ -88,6 +88,7 @@ fun TodayScreen(
 ) {
     val c = CoachTheme.colors
     val todayPlan = state.todayPlan
+    var showCancelConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -97,7 +98,7 @@ fun TodayScreen(
             start = 16.dp,
             end = 16.dp,
             top = 14.dp,
-            bottom = 110.dp,
+            bottom = ScreenBottomPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -184,8 +185,30 @@ fun TodayScreen(
                             CoachBadge(text = "Активный режим")
                         }
                     }
-                    TextButton(onClick = onCancelWorkout) {
+                    TextButton(onClick = { showCancelConfirm = true }) {
                         Text("Отмена", color = c.textMuted)
+                    }
+                    if (showCancelConfirm) {
+                        AlertDialog(
+                            onDismissRequest = { showCancelConfirm = false },
+                            title = { Text("Отменить тренировку?") },
+                            text = { Text("Все подходы текущей тренировки будут потеряны.") },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showCancelConfirm = false
+                                        onCancelWorkout()
+                                    },
+                                ) {
+                                    Text("Отменить тренировку", color = c.danger)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showCancelConfirm = false }) {
+                                    Text("Продолжить")
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -203,12 +226,24 @@ fun TodayScreen(
                 )
             }
 
+            val hasCompletedSet = activeWorkout.exerciseLogs.any { logEntry ->
+                logEntry.sets.any { set -> set.completed }
+            }
             item {
                 CoachPrimaryButton(
                     text = "Завершить тренировку",
                     onClick = onOpenFinishSheet,
+                    enabled = !isBusy && hasCompletedSet,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (!hasCompletedSet) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Отметь хотя бы один подход",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textMuted,
+                    )
+                }
             }
         } else if (todayPlan != null) {
             item {
@@ -360,7 +395,7 @@ private fun RestTimerBanner(
     val c = CoachTheme.colors
     val min = secondsLeft / 60
     val sec = secondsLeft % 60
-    val formatted = "%02d:%02d".format(min, sec)
+    val formatted = String.format(java.util.Locale.US, "%02d:%02d", min, sec)
 
     CoachCard(accentBorder = true, elevated = true, contentPadding = PaddingValues(12.dp)) {
         Row(
@@ -485,7 +520,7 @@ private fun ActiveExerciseCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = { onToggleSet(idx) }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { onToggleSet(idx) }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = if (set.completed) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         contentDescription = "Отметить подход",
@@ -630,5 +665,5 @@ fun FinishWorkoutSheet(
 }
 
 private fun formatWeight(value: Float): String {
-    return if (value % 1f == 0f) value.toInt().toString() else "%.1f".format(value)
+    return if (value % 1f == 0f) value.toInt().toString() else String.format(java.util.Locale.US, "%.1f", value)
 }

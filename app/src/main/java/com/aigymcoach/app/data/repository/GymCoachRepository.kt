@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.aigymcoach.app.core.util.ImageCompressor
 import com.aigymcoach.app.core.util.OfflineCoachLines
+import com.aigymcoach.app.core.util.RestFeedback
 import com.aigymcoach.app.data.llm.CalibrationAnalysisPayload
 import com.aigymcoach.app.data.llm.CalibrationPlanPayload
 import com.aigymcoach.app.data.llm.ConnectionPingPayload
@@ -13,6 +14,7 @@ import com.aigymcoach.app.data.llm.PhotoCheckInPayload
 import com.aigymcoach.app.data.llm.PostWorkoutAdaptationPayload
 import com.aigymcoach.app.data.llm.RestDayTipPayload
 import com.aigymcoach.app.data.llm.VisionNotSupportedException
+import com.aigymcoach.app.data.local.ActiveWorkoutStore
 import com.aigymcoach.app.data.local.AthleteStateDao
 import com.aigymcoach.app.data.local.EntityMappers
 import com.aigymcoach.app.data.local.PendingSyncDao
@@ -39,12 +41,16 @@ import com.aigymcoach.app.domain.model.PhotoCheckIn
 import com.aigymcoach.app.domain.model.PlannedExercise
 import com.aigymcoach.app.domain.model.RankProgress
 import com.aigymcoach.app.domain.model.RankTier
+import com.aigymcoach.app.domain.model.SetNoteTag
 import com.aigymcoach.app.domain.model.UserProfile
 import com.aigymcoach.app.domain.model.WorkoutFormat
 import com.aigymcoach.app.domain.model.WorkoutLog
 import com.aigymcoach.app.domain.model.WorkoutPlan
 import com.aigymcoach.app.domain.prompt.PromptBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.map
 import java.io.File
 import java.time.LocalDate
@@ -70,6 +76,10 @@ class GymCoachRepository(
     private val mediaProvider: ExerciseMediaProvider,
     private val mappers: EntityMappers,
 ) {
+
+    private val llmSyncMutex = Mutex()
+    private val profileWriteMutex = Mutex()
+    private val activeWorkoutStore = ActiveWorkoutStore(context)
 
     val themeMode: Flow<AppThemeMode> = settingsStore.themeModeFlow
     val llmSettings: Flow<LlmSettings> = settingsStore.llmSettingsFlow
@@ -105,9 +115,11 @@ class GymCoachRepository(
     }
 
     suspend fun saveThemeMode(mode: AppThemeMode) {
-        settingsStore.saveThemeMode(mode)
-        val existing = profileDao.get()?.let(mappers::toDomain) ?: UserProfile()
-        profileDao.upsert(mappers.toEntity(existing.copy(themeMode = mode, updatedAtMillis = System.currentTimeMillis())))
+        profileWriteMutex.withLock {
+            settingsStore.saveThemeMode(mode)
+            val existing = profileDao.get()?.let(mappers::toDomain) ?: UserProfile()
+            profileDao.upsert(mappers.toEntity(existing.copy(themeMode = mode, updatedAtMillis = System.currentTimeMillis())))
+        }
         val (emotion, msg) = OfflineCoachLines.themeSwitched(mode)
         updateCoachBubble(emotion, msg)
     }
@@ -117,19 +129,21 @@ class GymCoachRepository(
     }
 
     suspend fun saveUserProfile(profile: UserProfile) {
-        val (tKbju, rKbju) = OfflineProgramGenerator.computeKbju(profile)
-        profileDao.upsert(mappers.toEntity(profile.copy(updatedAtMillis = System.currentTimeMillis())))
-        settingsStore.saveThemeMode(profile.themeMode)
-        val state = athleteStateDao.get()?.let(mappers::toDomain) ?: AthleteState()
-        athleteStateDao.upsert(
-            mappers.toEntity(
-                state.copy(
-                    trainingDayKbju = tKbju,
-                    restDayKbju = rKbju,
-                    updatedAtMillis = System.currentTimeMillis(),
+        profileWriteMutex.withLock {
+            val (tKbju, rKbju) = OfflineProgramGenerator.computeKbju(profile)
+            profileDao.upsert(mappers.toEntity(profile.copy(updatedAtMillis = System.currentTimeMillis())))
+            settingsStore.saveThemeMode(profile.themeMode)
+            val state = athleteStateDao.get()?.let(mappers::toDomain) ?: AthleteState()
+            athleteStateDao.upsert(
+                mappers.toEntity(
+                    state.copy(
+                        trainingDayKbju = tKbju,
+                        restDayKbju = rKbju,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    ),
                 ),
-            ),
-        )
+            )
+        }
     }
 
     suspend fun getExerciseById(id: String): ExerciseInfo? = mediaProvider.getById(id)
@@ -149,7 +163,7 @@ class GymCoachRepository(
             require(payload.ok) { "Сервер вернул статус готовности false" }
         }
         response.coachMessage.ifBlank { "Соединение установлено" }
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun generateCalibrationTests(profile: UserProfile): Pair<List<CalibrationTestItem>, String> {
         val settings = settingsStore.getLlmSettings()
@@ -178,52 +192,54 @@ class GymCoachRepository(
             updateCoachBubble(parseEmotion(payload.emotion), payload.coachMessage)
             items to payload.coachMessage
         }.getOrElse {
+            if (it is CancellationException) throw it
             val line = OfflineCoachLines.greetingForTrainingDay(profile.themeMode).second
             OfflineProgramGenerator.defaultCalibrationTests() to line
         }
     }
 
-    suspend fun skipCalibrationAndStart(profile: UserProfile): Pair<CoachEmotion, String> {
-        val (trainingKbju, restKbju) = OfflineProgramGenerator.computeKbju(profile)
-        val existingPlans = planDao.getAll()
-        if (existingPlans.isEmpty()) {
-            val starterPlans = OfflineProgramGenerator.generateFourWeekPlan(
-                profile = profile,
-                calibrationResults = emptyList(),
-                mesocycleNumber = 1,
-            )
-            planDao.upsertAll(starterPlans.map(mappers::toEntity))
-        }
+    suspend fun skipCalibrationAndStart(profile: UserProfile): Pair<CoachEmotion, String> =
+        profileWriteMutex.withLock {
+            val (trainingKbju, restKbju) = OfflineProgramGenerator.computeKbju(profile)
+            val existingPlans = planDao.getAll()
+            if (existingPlans.isEmpty()) {
+                val starterPlans = OfflineProgramGenerator.generateFourWeekPlan(
+                    profile = profile,
+                    calibrationResults = emptyList(),
+                    mesocycleNumber = 1,
+                )
+                planDao.upsertAll(starterPlans.map(mappers::toEntity))
+            }
 
-        val message = when (profile.themeMode) {
-            AppThemeMode.BRUTAL_GYM -> "Добро, салага. Стартовый план Full Body уже открыт. Как будешь готов, пройдёшь тест силы и подгоним веса."
-            AppThemeMode.ANIME_KAWAII -> "Конечно, братик! Я пока открыла базовый план Full Body. Когда захочешь, пройдём тест силы и всё настроим точнее."
+            val message = when (profile.themeMode) {
+                AppThemeMode.BRUTAL_GYM -> "Добро, салага. Стартовый план Full Body уже открыт. Как будешь готов, пройдёшь тест силы и подгоним веса."
+                AppThemeMode.ANIME_KAWAII -> "Конечно, братик! Я пока открыла базовый план Full Body. Когда захочешь, пройдём тест силы и всё настроим точнее."
+            }
+            val emotion = CoachEmotion.IDLE
+            val state = athleteStateDao.get()?.let(mappers::toDomain) ?: AthleteState()
+            athleteStateDao.upsert(
+                mappers.toEntity(
+                    state.copy(
+                        trainingDayKbju = trainingKbju,
+                        restDayKbju = restKbju,
+                        currentFormat = WorkoutFormat.FULL_BODY,
+                        coachLastComment = message,
+                        coachLastEmotion = emotion.name,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    ),
+                ),
+            )
+            profileDao.upsert(
+                mappers.toEntity(
+                    profile.copy(
+                        onboardingCompleted = true,
+                        calibrationCompleted = false,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    ),
+                ),
+            )
+            emotion to message
         }
-        val emotion = CoachEmotion.IDLE
-        val state = athleteStateDao.get()?.let(mappers::toDomain) ?: AthleteState()
-        athleteStateDao.upsert(
-            mappers.toEntity(
-                state.copy(
-                    trainingDayKbju = trainingKbju,
-                    restDayKbju = restKbju,
-                    currentFormat = WorkoutFormat.FULL_BODY,
-                    coachLastComment = message,
-                    coachLastEmotion = emotion.name,
-                    updatedAtMillis = System.currentTimeMillis(),
-                ),
-            ),
-        )
-        profileDao.upsert(
-            mappers.toEntity(
-                profile.copy(
-                    onboardingCompleted = true,
-                    calibrationCompleted = false,
-                    updatedAtMillis = System.currentTimeMillis(),
-                ),
-            ),
-        )
-        return emotion to message
-    }
 
     suspend fun completeCalibration(
         profile: UserProfile,
@@ -243,8 +259,13 @@ class GymCoachRepository(
                     temperature = 0.4,
                 ) { res ->
                     require(res.workouts.isNotEmpty()) { "Пустой план тренировок" }
+                    require(res.workouts.all { it.exercises.isNotEmpty() }) { "Тренировка без упражнений" }
+                    require(res.workouts.all { it.dateOffsetDays >= 0 }) { "Отрицательный сдвиг даты тренировки" }
                 }
-            }.getOrNull()
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                null
+            }
         } else {
             null
         }
@@ -301,53 +322,54 @@ class GymCoachRepository(
             OfflineProgramGenerator.generateFourWeekPlan(profile, results, mesocycleNumber = 1)
         }
 
-        planDao.deleteIncomplete()
-        planDao.upsertAll(plannedWorkouts.map(mappers::toEntity))
+        return profileWriteMutex.withLock {
+            planDao.replaceIncomplete(plannedWorkouts.map(mappers::toEntity))
 
-        val emotion = parseEmotion(llmPayload?.emotion ?: CoachEmotion.PROUD.name)
-        val message = llmPayload?.coachMessage ?: when (profile.themeMode) {
-            AppThemeMode.BRUTAL_GYM -> "Тест принят, салага. Начинаем с базы Full Body на 4 недели, без самодеятельности."
-            AppThemeMode.ANIME_KAWAII -> "Братик, тест пройден! Я составила бережную программу Full Body на 4 недели, у нас всё получится!"
-        }
+            val emotion = parseEmotion(llmPayload?.emotion ?: CoachEmotion.PROUD.name)
+            val message = llmPayload?.coachMessage ?: when (profile.themeMode) {
+                AppThemeMode.BRUTAL_GYM -> "Тест принят, салага. Начинаем с базы Full Body на 4 недели, без самодеятельности."
+                AppThemeMode.ANIME_KAWAII -> "Братик, тест пройден! Я составила бережную программу Full Body на 4 недели, у нас всё получится!"
+            }
 
-        val startingRank = RankTier.fromLevel(llmPayload?.startingRankLevel?.coerceIn(1, 3) ?: 1)
-        val currentRank = rankDao.get()?.let(mappers::toDomain) ?: RankProgress()
-        val updatedRank = currentRank.copy(
-            totalXp = maxOf(currentRank.totalXp, startingRank.minXp),
-            lastAwardReason = "Стартовая калибровка",
-        )
-        rankDao.upsert(mappers.toEntity(updatedRank))
+            val startingRank = RankTier.fromLevel(llmPayload?.startingRankLevel?.coerceIn(1, 3) ?: 1)
+            val currentRank = rankDao.get()?.let(mappers::toDomain) ?: RankProgress()
+            val updatedRank = currentRank.copy(
+                totalXp = maxOf(currentRank.totalXp, startingRank.minXp),
+                lastAwardReason = "Стартовая калибровка",
+            )
+            rankDao.upsert(mappers.toEntity(updatedRank))
 
-        val updatedState = AthleteState(
-            calibrationSummary = llmPayload?.calibrationSummary ?: "Калибровка выполнена локально. Старт с Full Body.",
-            estimatedOneRepMaxKg = llmPayload?.estimatedOneRepMaxKg ?: emptyMap(),
-            workingWeightsKg = llmPayload?.workingWeightsKg ?: emptyMap(),
-            currentMacrocycleMonth = 1,
-            macrocycleTotalMonths = llmPayload?.macrocycleTotalMonths?.coerceIn(3, 6) ?: 4,
-            currentMesocycle = 1,
-            currentWeek = 1,
-            currentFormat = WorkoutFormat.FULL_BODY,
-            fatigueIndex = 0.15f,
-            visualNotes = athleteStateDao.get()?.visualNotes.orEmpty(),
-            behavioralNotes = listOf("Программа запущена в формате Full Body"),
-            trainingDayKbju = trainingKbju,
-            restDayKbju = restKbju,
-            coachLastComment = message,
-            coachLastEmotion = emotion.name,
-            updatedAtMillis = System.currentTimeMillis(),
-        )
-        athleteStateDao.upsert(mappers.toEntity(updatedState))
+            val updatedState = AthleteState(
+                calibrationSummary = llmPayload?.calibrationSummary ?: "Калибровка выполнена локально. Старт с Full Body.",
+                estimatedOneRepMaxKg = llmPayload?.estimatedOneRepMaxKg ?: emptyMap(),
+                workingWeightsKg = llmPayload?.workingWeightsKg ?: emptyMap(),
+                currentMacrocycleMonth = 1,
+                macrocycleTotalMonths = llmPayload?.macrocycleTotalMonths?.coerceIn(3, 6) ?: 4,
+                currentMesocycle = 1,
+                currentWeek = 1,
+                currentFormat = WorkoutFormat.FULL_BODY,
+                fatigueIndex = 0.15f,
+                visualNotes = athleteStateDao.get()?.visualNotes.orEmpty(),
+                behavioralNotes = listOf("Программа запущена в формате Full Body"),
+                trainingDayKbju = trainingKbju,
+                restDayKbju = restKbju,
+                coachLastComment = message,
+                coachLastEmotion = emotion.name,
+                updatedAtMillis = System.currentTimeMillis(),
+            )
+            athleteStateDao.upsert(mappers.toEntity(updatedState))
 
-        profileDao.upsert(
-            mappers.toEntity(
-                profile.copy(
-                    onboardingCompleted = true,
-                    calibrationCompleted = true,
-                    updatedAtMillis = System.currentTimeMillis(),
+            profileDao.upsert(
+                mappers.toEntity(
+                    profile.copy(
+                        onboardingCompleted = true,
+                        calibrationCompleted = true,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    ),
                 ),
-            ),
-        )
-        return emotion to message
+            )
+            emotion to message
+        }
     }
 
     suspend fun generateNextMesocycle(): Pair<CoachEmotion, String> {
@@ -372,8 +394,13 @@ class GymCoachRepository(
                     temperature = 0.45,
                 ) { res ->
                     require(res.workouts.isNotEmpty()) { "Пустой мезоцикл" }
+                    require(res.workouts.all { it.exercises.isNotEmpty() }) { "Тренировка без упражнений" }
+                    require(res.workouts.all { it.dateOffsetDays >= 0 }) { "Отрицательный сдвиг даты тренировки" }
                 }
-            }.getOrNull()
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                null
+            }
         } else {
             null
         }
@@ -420,8 +447,7 @@ class GymCoachRepository(
             )
         }
 
-        planDao.deleteIncomplete()
-        planDao.upsertAll(plans.map(mappers::toEntity))
+        planDao.replaceIncomplete(plans.map(mappers::toEntity))
 
         val msg = llmPayload?.coachMessage ?: when (profile.themeMode) {
             AppThemeMode.BRUTAL_GYM -> "Новый цикл $nextMeso готов, салага. Переходим на новый уровень нагрузки."
@@ -469,7 +495,9 @@ class GymCoachRepository(
         }.toFloat()
 
         val logId = UUID.randomUUID().toString()
-        val baseXp = 100 + if (exerciseLogs.any { it.tags.contains("Сделал больше") }) 20 else 0
+        val baseXp = 60 + if (exerciseLogs.any { entry ->
+            entry.tags.any { tag -> tag == SetNoteTag.DID_MORE.name || tag == SetNoteTag.DID_MORE.label }
+        }) 10 else 0
         val log = WorkoutLog(
             id = logId,
             planId = plan.id,
@@ -486,33 +514,56 @@ class GymCoachRepository(
             syncedWithLlm = false,
         )
 
-        planDao.upsert(mappers.toEntity(plan.copy(isCompleted = true)))
-        logDao.upsert(mappers.toEntity(log))
-
-        // Award transparent XP locally immediately
-        val currentRank = rankDao.get()?.let(mappers::toDomain) ?: RankProgress()
-        val streakBonus = (currentRank.currentStreak + 1).coerceAtMost(5) * 10
-        val updatedRank = currentRank.copy(
-            totalXp = currentRank.totalXp + baseXp + streakBonus,
-            completedWorkouts = currentRank.completedWorkouts + 1,
-            currentStreak = currentRank.currentStreak + 1,
-            lastAwardReason = "Тренировка ${plan.dayTitle}",
+        // План, лог и XP записываем в одной транзакции DAO. Rank инкрементируется
+        // внутри неё, поэтому повторный finish не может начислить опыт дважды.
+        planDao.completeWorkout(
+            plan = mappers.toEntity(plan.copy(isCompleted = true)),
+            log = mappers.toEntity(log),
+            xp = baseXp,
+            reason = "Тренировка ${plan.dayTitle}",
         )
-        rankDao.upsert(mappers.toEntity(updatedRank))
 
         // Try online LLM adaptation; queue on failure/offline
         val result = syncWorkoutReportToLlm(logId)
-        return result.getOrElse {
-            enqueueSyncTask("WORKOUT_REPORT", logId)
-            val (emotion, offlineMsg) = OfflineCoachLines.workoutCompleted(mode, rpe)
-            logDao.upsert(mappers.toEntity(log.copy(coachFeedback = offlineMsg, syncedWithLlm = false)))
-            updateCoachBubble(emotion, offlineMsg)
-            emotion to offlineMsg
+        return result.getOrElse { error ->
+            if (error is CancellationException) throw error
+            val latestLog = logDao.getById(logId)?.let(mappers::toDomain)
+            if (latestLog != null && latestLog.syncedWithLlm) {
+                CoachEmotion.IDLE to latestLog.coachFeedback
+            } else {
+                enqueueSyncTask("WORKOUT_REPORT", logId)
+                val (emotion, offlineMsg) = OfflineCoachLines.workoutCompleted(mode, rpe)
+                val currentLog = latestLog ?: log
+                val hasFreshChanges = latestLog != null && (
+                    latestLog.coachFeedback != log.coachFeedback ||
+                        latestLog.xpAwarded != log.xpAwarded
+                    )
+                if (hasFreshChanges) {
+                    // LLM или другой синк уже изменил лог — offline fallback его не перезаписывает.
+                    CoachEmotion.IDLE to currentLog.coachFeedback
+                } else {
+                    logDao.upsert(
+                        mappers.toEntity(
+                            currentLog.copy(
+                                coachFeedback = offlineMsg,
+                                syncedWithLlm = false,
+                            ),
+                        ),
+                    )
+                    updateCoachBubble(emotion, offlineMsg)
+                    emotion to offlineMsg
+                }
+            }
         }
     }
 
     suspend fun syncWorkoutReportToLlm(logId: String): Result<Pair<CoachEmotion, String>> = runCatching {
+        llmSyncMutex.withLock { syncWorkoutReportToLlmLocked(logId) }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun syncWorkoutReportToLlmLocked(logId: String): Pair<CoachEmotion, String> {
         val log = logDao.getById(logId)?.let(mappers::toDomain) ?: error("Лог тренировки не найден")
+        if (log.syncedWithLlm) return CoachEmotion.IDLE to log.coachFeedback
         val settings = settingsStore.getLlmSettings()
         if (settings.apiKey.isBlank()) error("Нет API-ключа")
 
@@ -528,29 +579,7 @@ class GymCoachRepository(
         )
 
         val emotion = parseEmotion(payload.emotion)
-        logDao.upsert(
-            mappers.toEntity(
-                log.copy(
-                    coachFeedback = payload.coachMessage,
-                    xpAwarded = log.xpAwarded + payload.xpBonus.coerceIn(0, 60),
-                    syncedWithLlm = true,
-                ),
-            ),
-        )
-
-        if (payload.xpBonus > 0) {
-            val rank = rankDao.get()?.let(mappers::toDomain) ?: RankProgress()
-            rankDao.upsert(
-                mappers.toEntity(
-                    rank.copy(
-                        totalXp = rank.totalXp + payload.xpBonus.coerceIn(0, 60),
-                        strengthGainBonusXp = rank.strengthGainBonusXp + payload.xpBonus.coerceIn(0, 60),
-                        lastAwardReason = "Бонус прогресса от тренера",
-                    ),
-                ),
-            )
-        }
-
+        val bonus = payload.xpBonus.coerceIn(0, 30)
         val updatedNotes = if (payload.behavioralNoteToAdd.isNotBlank()) {
             (state.behavioralNotes + payload.behavioralNoteToAdd.trim()).takeLast(12)
         } else {
@@ -568,23 +597,19 @@ class GymCoachRepository(
             KbjuTargets(it.calories, it.proteinG, it.fatG, it.carbsG)
         } ?: state.restDayKbju
 
-        athleteStateDao.upsert(
-            mappers.toEntity(
-                state.copy(
-                    fatigueIndex = payload.fatigueIndex.coerceIn(0f, 1f),
-                    workingWeightsKg = newWorkingWeights,
-                    behavioralNotes = updatedNotes,
-                    trainingDayKbju = newTrainKbju,
-                    restDayKbju = newRestKbju,
-                    coachLastComment = payload.coachMessage,
-                    coachLastEmotion = emotion.name,
-                    updatedAtMillis = System.currentTimeMillis(),
-                ),
-            ),
+        val updatedState = state.copy(
+            fatigueIndex = payload.fatigueIndex.coerceIn(0f, 1f),
+            workingWeightsKg = newWorkingWeights,
+            behavioralNotes = updatedNotes,
+            trainingDayKbju = newTrainKbju,
+            restDayKbju = newRestKbju,
+            coachLastComment = payload.coachMessage,
+            coachLastEmotion = emotion.name,
+            updatedAtMillis = System.currentTimeMillis(),
         )
 
         // Apply adjustments to the upcoming workout plan
-        if (nextPlan != null && payload.nextWorkoutAdjustments.isNotEmpty()) {
+        val adjustedPlan = if (nextPlan != null && payload.nextWorkoutAdjustments.isNotEmpty()) {
             val mapAdj = payload.nextWorkoutAdjustments.associateBy { it.exerciseId }
             val updatedExercises = nextPlan.exercises.map { ex ->
                 val adj = mapAdj[ex.exerciseId] ?: return@map ex
@@ -594,10 +619,25 @@ class GymCoachRepository(
                     targetReps = adj.newTargetReps?.ifBlank { ex.targetReps } ?: ex.targetReps,
                 )
             }
-            planDao.upsert(mappers.toEntity(nextPlan.copy(exercises = updatedExercises)))
+            nextPlan.copy(exercises = updatedExercises)
+        } else {
+            null
         }
 
-        emotion to payload.coachMessage
+        // Log, rank, state и plan применяем одной транзакцией. Условное обновление
+        // лога защищает от повторного bonus и от перезаписи свежих изменений.
+        planDao.applyWorkoutLlmAdaptation(
+            logId = logId,
+            expectedCoachFeedback = log.coachFeedback,
+            expectedXpAwarded = log.xpAwarded,
+            coachFeedback = payload.coachMessage,
+            xpBonus = bonus,
+            state = mappers.toEntity(updatedState),
+            adjustedPlan = adjustedPlan?.let { mappers.toEntity(it) },
+            rankReason = "Бонус прогресса от тренера",
+        )
+
+        return emotion to payload.coachMessage
     }
 
     suspend fun submitPhotoCheckIn(
@@ -607,7 +647,13 @@ class GymCoachRepository(
     ): PhotoSubmissionResult {
         val profile = profileDao.get()?.let(mappers::toDomain) ?: UserProfile()
         val rank = rankDao.get()?.let(mappers::toDomain) ?: RankProgress()
-        val savedFile = ImageCompressor.saveAndCompressFromUri(context, sourceUri)
+        val savedFile = try {
+            ImageCompressor.saveAndCompressFromUri(context, sourceUri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException("Не удалось обработать фото. Проверь файл и попробуй снова.", e)
+        }
         val checkInId = UUID.randomUUID().toString()
         val offlineLine = OfflineCoachLines.photoSavedOffline(profile.themeMode).second
 
@@ -629,7 +675,7 @@ class GymCoachRepository(
         rankDao.upsert(
             mappers.toEntity(
                 rank.copy(
-                    totalXp = rank.totalXp + 40,
+                    totalXp = rank.totalXp + 20,
                     photoCheckInsCount = rank.photoCheckInsCount + 1,
                     lastAwardReason = "Фотоотчёт тренеру",
                 ),
@@ -646,9 +692,12 @@ class GymCoachRepository(
         return try {
             val analyzed = syncPhotoCheckInToLlm(checkInId).getOrThrow()
             PhotoSubmissionResult.Analyzed(analyzed.first, analyzed.second, analyzed.third)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: VisionNotSupportedException) {
-            val warning = "Выбранная модель не поддерживает изображения. Укажи Vision-модель в настройках. Фото уже сохранено в галерею."
+            val warning = "Выбранная модель не поддерживает изображения. Укажи Vision-модель в настройках. Фото сохранено в приложении."
             photoDao.upsert(mappers.toEntity(initial.copy(coachComment = warning)))
+            enqueueSyncTask("PHOTO_CHECKIN", checkInId)
             updateCoachBubble(CoachEmotion.STRICT_OR_WORRIED, warning)
             PhotoSubmissionResult.VisionUnsupported(initial.copy(coachComment = warning), warning)
         } catch (_: Throwable) {
@@ -658,10 +707,26 @@ class GymCoachRepository(
         }
     }
 
+    suspend fun deletePhotoCheckIn(checkInId: String): Boolean = llmSyncMutex.withLock {
+        val checkIn = photoDao.getById(checkInId) ?: return@withLock false
+        val file = File(checkIn.localPath)
+        val fileDeleted = file.delete()
+        if (!fileDeleted && file.exists()) return@withLock false
+        photoDao.deleteById(checkInId)
+        pendingSyncDao.deleteById("PHOTO_CHECKIN_$checkInId")
+        true
+    }
+
     suspend fun syncPhotoCheckInToLlm(checkInId: String): Result<Triple<PhotoCheckIn, String, CoachEmotion>> =
+        runCatching {
+            llmSyncMutex.withLock { syncPhotoCheckInToLlmLocked(checkInId) }.getOrThrow()
+        }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun syncPhotoCheckInToLlmLocked(checkInId: String): Result<Triple<PhotoCheckIn, String, CoachEmotion>> =
         runCatching {
             val checkIn = photoDao.getById(checkInId)?.let(mappers::toDomain)
                 ?: error("Фотоотчёт не найден")
+            if (checkIn.syncedWithLlm) return@runCatching Triple(checkIn, checkIn.coachComment, CoachEmotion.IDLE)
             val settings = settingsStore.getLlmSettings()
             if (settings.apiKey.isBlank()) error("Нет API-ключа")
 
@@ -682,7 +747,6 @@ class GymCoachRepository(
             val updated = checkIn.copy(
                 coachComment = payload.coachMessage,
                 visualSummary = payload.objectiveVisualNote,
-                syncedWithLlm = true,
             )
             photoDao.upsert(mappers.toEntity(updated))
 
@@ -711,7 +775,10 @@ class GymCoachRepository(
                     ),
                 ),
             )
-            Triple(updated, payload.coachMessage, emotion)
+            // Фото и состояние успешно применены — теперь помечаем фотоотчёт как синхронизированный.
+            val synced = updated.copy(syncedWithLlm = true)
+            photoDao.upsert(mappers.toEntity(synced))
+            Triple(synced, payload.coachMessage, emotion)
         }
 
     suspend fun refreshRestDayTip(): Pair<CoachEmotion, String> {
@@ -752,26 +819,46 @@ class GymCoachRepository(
         )
     }
 
-    suspend fun flushPendingSyncQueue() {
+    suspend fun flushPendingSyncQueue(force: Boolean = false) {
         val tasks = pendingSyncDao.getAll()
         for (task in tasks) {
-            val result = when (task.taskType) {
-                "WORKOUT_REPORT" -> syncWorkoutReportToLlm(task.targetId)
-                "PHOTO_CHECKIN" -> syncPhotoCheckInToLlm(task.targetId)
-                else -> Result.success(Unit)
+            val exhausted = task.attempts >= 5
+            if (exhausted && !force) continue // dead-letter: worker не ретраим бесконечно
+            val taskToProcess = if (exhausted) {
+                // Ручной force перезапускает исчерпанные задачи с нулевого attempt.
+                val resetTask = task.copy(attempts = 0, lastError = "")
+                pendingSyncDao.upsert(resetTask)
+                resetTask
+            } else {
+                task
+            }
+            val result = when (taskToProcess.taskType) {
+                "WORKOUT_REPORT" -> syncWorkoutReportToLlm(taskToProcess.targetId)
+                "PHOTO_CHECKIN" -> syncPhotoCheckInToLlm(taskToProcess.targetId)
+                else -> Result.failure(IllegalStateException("Неизвестный тип задачи"))
             }
             if (result.isSuccess) {
-                pendingSyncDao.deleteById(task.id)
+                pendingSyncDao.deleteById(taskToProcess.id)
             } else {
                 pendingSyncDao.upsert(
-                    task.copy(
-                        attempts = task.attempts + 1,
+                    taskToProcess.copy(
+                        attempts = taskToProcess.attempts + 1,
                         lastError = result.exceptionOrNull()?.message.orEmpty().take(120),
                     ),
                 )
             }
         }
     }
+
+    fun restFeedback() {
+        RestFeedback(context).feedback()
+    }
+
+    suspend fun saveActiveWorkoutJson(json: String?) {
+        activeWorkoutStore.save(json)
+    }
+
+    suspend fun loadActiveWorkoutJson(): String? = activeWorkoutStore.load()
 
     private suspend fun enqueueSyncTask(taskType: String, targetId: String) {
         pendingSyncDao.upsert(
